@@ -5,14 +5,15 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for reporting this. **Before you paste anything, remove tokens, passwords, your
-        OHIO ID, name, email and the hostnames of any servers you added yourself.** Never paste
-        output from `adp-connect -T`; it contains credentials.
+        Thanks for reporting this. **Issues are public. Before you paste anything, remove tokens,
+        passwords, your username, name, email and every server hostname except public services
+        such as github.com, including your organization's own servers.** Never paste output from
+        `adp-connect -T`; it contains credentials.
   - type: input
     id: command
     attributes:
       label: Command you ran
-      placeholder: adp-connect -a
+      placeholder: adp-connect
     validations:
       required: true
   - type: textarea
@@ -26,7 +27,7 @@ body:
   - type: textarea
     id: status
     attributes:
-      label: Output of `adp-connect -C -a`
+      label: Output of `adp-connect -C`
       render: text
     validations:
       required: true
