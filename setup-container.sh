@@ -28,7 +28,7 @@ else
     echo "Setting up Kubernetes..."
 
     if [[ ! -e "${HOST_HOME}/.kube/config" ]]; then
-        echo "Warning: Kubeconfig not found in ${HOST_HOME}/.kube/config. Pleaese go to https://rancher.oit.ohio.edu and setup your local kubeconfig. Your Kubernetes cluster will not be accessible until you do this and restart this container." 1>&2
+        echo "Warning: Kubeconfig not found in ${HOST_HOME}/.kube/config. Run adp-connect on your host to set it up. Your Kubernetes clusters will not be accessible until you do this and restart this container." 1>&2
     else
         echo "✓ Found kubeconfig at ${HOST_HOME}/.kube/config"
         sudo cp "${HOST_HOME}/.kube/config" /home/vscode/.kube/config
@@ -50,15 +50,30 @@ else
         sudo cp "${HOST_HELM_REPOSITORIES_YAML}" "${HELM_REPOSITORIES_YAML}"
         sudo chown vscode:vscode "${HELM_REPOSITORIES_YAML}"
     else
-        echo "Note: No user helm repositories were found in ${HOST_HOME}/.config/helm/repositories.yaml. That's fine if you only use OCI charts such as oci://docker.artifactory.oit.ohio.edu/charts." 1>&2
+        echo "Note: No user helm repositories were found in ${HOST_HOME}/.config/helm/repositories.yaml. That's fine if you only use OCI charts." 1>&2
+    fi
+
+    # The host's adp-connect profile names the organization's servers.
+    PROFILE="/home/vscode/.config/adp-connect/profile.yaml"
+    if [[ -e "${HOST_HOME}/.config/adp-connect/profile.yaml" ]]; then
+        echo "✓ Found adp-connect profile at ${HOST_HOME}/.config/adp-connect/profile.yaml"
+        mkdir -p "$(dirname "${PROFILE}")"
+        sudo cp "${HOST_HOME}/.config/adp-connect/profile.yaml" "${PROFILE}"
+        sudo chown vscode:vscode "${PROFILE}"
     fi
 
     echo "Setting up Docker and Helm registry logins..."
     # Copies the host's Docker and Helm registry logins into ${DOCKER_CONFIG}
     # and Helm's registry config, so both work with or without VS Code
-    # attached. `adp-connect -a` on the host logs into Artifactory, which
-    # serves the Ohio charts at oci://docker.artifactory.oit.ohio.edu/charts.
-    /usr/local/bin/sync-registry-credentials docker.artifactory.oit.ohio.edu
+    # attached, and reports on the registries the profile lists (which
+    # `adp-connect` on the host offers to log into).
+    PROFILE_REGISTRIES=()
+    if [[ -f "${PROFILE}" ]]; then
+        while IFS= read -r REGISTRY; do
+            [[ -n "${REGISTRY}" ]] && PROFILE_REGISTRIES+=("${REGISTRY}")
+        done < <(yq -r '.registries[].registry // ""' "${PROFILE}" 2>/dev/null)
+    fi
+    /usr/local/bin/sync-registry-credentials "${PROFILE_REGISTRIES[@]}"
 
     for WORKSPACE in /workspaces/*; do
         if [[ -e "${WORKSPACE}/helm/Chart.yaml" ]]; then

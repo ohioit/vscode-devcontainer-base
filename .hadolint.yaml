@@ -1,0 +1,15 @@
+# hadolint settings for the Lint workflow. Each ignored rule is a deliberate
+# choice for a development container image.
+ignored:
+  # Packages are deliberately unpinned: the image is rebuilt to pick up the
+  # latest Ubuntu packages and security fixes (it also runs dist-upgrade).
+  - DL3008
+  # Recommended packages are wanted in an interactive development environment.
+  - DL3015
+  # USERNAME is the container's login name (vscode), not a secret.
+  - DL3064
+  # USER_UID defaults to 1000, so useradd's lastlog file stays small.
+  - DL3046
+  # The entrypoint starts as root and switches to the vscode user (VS Code
+  # connects as vscode via remoteUser).
+  - DL3002

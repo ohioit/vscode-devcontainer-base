@@ -1,0 +1,71 @@
+# An example adp-connect profile: just your organization's servers. adp-connect
+# fills in everything else (descriptions, Artifactory token instructions,
+# login providers, your organization's domain from the servers' names).
+#
+# Use it with `adp-connect -P <file|https URL|->` (saved to
+# ~/.config/adp-connect/profile.yaml and reused later), or skip the file and
+# give the same servers as options, in one command:
+#
+#   curl -fsSL https://raw.githubusercontent.com/ohioit/vscode-devcontainer-base/refs/heads/main/adp-connect.sh \
+#     | bash -s -- --rancher rancher.example.edu --optional-github github.example.edu \
+#       --registry docker.artifactory.example.edu --argocd argocd.example.edu --save-profile
+#
+# Without either, a first run asks for a Rancher server, other GitHub servers,
+# Argo CD and container registries instead (later runs only with -G/-A/-O).
+version: 1
+
+# Logged into; the first is the default.
+rancher:
+  - rancher.example.edu
+
+# Offered in addition to github.com.
+github:
+  - github.example.edu
+
+# Container registries offered for Docker and Helm logins.
+registries:
+  - docker.artifactory.example.edu
+
+# Argo CD servers offered.
+argocd:
+  - argocd.example.edu
+
+# ------------------------------------------------------------------------------
+# Optional details. Everything below overrides a default, and each has a
+# command line option (see `adp-connect -h`). Entries in the lists above can
+# also be written as maps to describe them, for example:
+#
+# rancher:
+#   servers: [rancher.example.edu]
+#   auth_provider: azureADProvider     # --rancher-auth-provider; default: the server's only SSO provider
+# github:
+#   required: [github.com]             # --github; signed in without asking
+#   optional:
+#     - host: github.example.edu
+#       description: ...               # --optional-github-description
+# registries:
+#   - registry: docker.artifactory.example.edu
+#     name: Artifactory                # --registry-name; default from the host
+#     helm: oci://docker.artifactory.example.edu/charts   # --registry-helm
+#     description: ...                 # --registry-description
+#     username: ask                    # --registry-username; "profile" uses the username settings
+#     token_instructions: ...          # --registry-token-instructions; default for Artifactory
+#     remove_helm_repositories: [old-classic-repo]  # --registry-remove-helm-repository
+# argocd:
+#   servers:
+#     - host: argocd.example.edu
+#       description: ...               # --argocd-description
+#
+# name: Example IT                     # --name
+# support: Example IT's platform team  # --support; used in error messages
+# expected_domains: [example.edu]      # --expected-domain; default: the servers' parent domains
+# username:                            # used by registries in those domains
+#   label: Example ID                  # --username-label
+#   example: jsmith                    # --username-example
+#   domain: example.edu                # --username-domain; default: the registry's domain
+# git:
+#   name_example: Jane Smith           # --git-name-example
+#   email_example: jsmith@example.edu  # --git-email-example
+#   email_hint: your @example.edu address  # --git-email-hint
+# kubernetes:
+#   sealed_secrets: {controller: sealed-secrets, namespace: sealed-secrets}

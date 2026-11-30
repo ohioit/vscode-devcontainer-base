@@ -123,32 +123,62 @@ You will need to have access to your Docker, Kubernetes, and Helm credentials
 to do much of this work. The easiest way to do this is inside of the container,
 see below.
 
-### Connecting with an AI agent
+### Connecting with adp-connect
 
-`adp-connect` sets up your access to Rancher (Kubernetes), Artifactory, Argo CD,
-and GitHub. If you use an AI coding agent, you can ask it to help, for example:
+`adp-connect` sets up your access to Rancher (Kubernetes), GitHub and its container
+registries, other container registries, and Argo CD. It needs to know your organization's
+servers, and your onboarding documentation gives you **one command** that installs
+`adp-connect`, downloads your organization's profile (a short list of servers) and runs the
+setup, for example:
 
-> Read https://github.com/ohioit/vscode-devcontainer-base and help me connect to ADP.
+```bash
+curl -fsSL https://raw.githubusercontent.com/ohioit/vscode-devcontainer-base/refs/heads/main/adp-connect.sh \
+  | bash -s -- --profile 'https://docs.example.edu/adp-connect/profile.yaml?<your link>'
+```
 
-The agent will install the tools, check what's already set up, and then ask
-**you** to run one command in your own terminal. That's because signing in needs
-your browser and prompts that only you should answer. When it's done, the agent
-checks again to confirm everything works.
+The profile is saved to `~/.config/adp-connect/profile.yaml` and refreshed from the same link on
+every run (if the link stops working, the saved copy is used), so afterwards you only run
+`adp-connect`. `--profile` (or `-P`) also takes a file or `-` for stdin;
+[`profile.example.yaml`](profile.example.yaml) shows the format. Or skip the profile and give the
+servers as options instead, adding `--save-profile` to keep them:
 
-- The agent may suggest `adp-connect -a`. Use it if you follow common Ohio IT
-  practices, and ask someone if you're not sure. It also sets up Artifactory and
-  Argo CD, which need access that may have to be granted before they work.
-- Never paste tokens or passwords into the chat. Type them only into the
+```bash
+curl -fsSL https://raw.githubusercontent.com/ohioit/vscode-devcontainer-base/refs/heads/main/adp-connect.sh \
+  | bash -s -- --rancher rancher.example.edu --registry docker.artifactory.example.edu --save-profile
+```
+ Options and profiles can set more (descriptions, username rules
+and so on; `adp-connect -h` lists them), but the defaults are usually right. With no profile or
+options, a first run asks for everything instead: your Rancher server, other GitHub servers,
+whether you use Argo CD, and any container registries (it recognizes Artifactory and explains
+how to get its token). Later runs ask again only with `-G`, `-A` or `-O`.
+
+- `adp-connect` sets up Rancher, Kubernetes and github.com, and logs Docker and Helm into
+  GitHub's container registries. Then it asks whether you want what your profile lists (other
+  GitHub servers, registries, Argo CD), with a short explanation of each. Only choose Yes for
+  the ones you know you need; some may need access granted before they work. For registries
+  that aren't in your profile, have your username and a token for them ready.
+- For git commits, enter your full name and, ideally, your work email address.
+- Never paste tokens or passwords into the chat with an AI agent. Type them only into the
   `adp-connect` prompts.
-- If you've added servers of your own, the agent may tell you they're
-  unreachable. That's usually not a problem with your Ohio setup.
+
+If you use an AI coding agent, you can ask it to help, for example:
+
+> Read https://github.com/ohioit/vscode-devcontainer-base and help me connect with adp-connect.
+
+The agent will install the tools, check what's already set up, and then ask **you** to run one
+command in your own terminal. That's because signing in needs your browser and prompts that only
+you should answer. When it's done, the agent checks again to confirm everything works.
+
+- If you've added servers of your own, the agent may tell you they're unreachable. That's
+  usually not a problem with your organization's setup.
 - If `adp-connect` itself seems broken, the agent can help you draft an
   [issue](https://github.com/ohioit/vscode-devcontainer-base/issues/new?template=adp-connect.yml).
   It removes credentials and personal details first, and you review and submit it.
 
 ### Docker and Helm Registry Credentials
 
-The container copies your host's Docker and Helm registry logins on startup, so `docker` and
+The container copies your host's Docker and Helm registry logins, and your adp-connect profile
+(`~/.config/adp-connect/profile.yaml`), on startup, so `docker` and
 `helm` work the same whether or not Visual Studio Code is attached (for example when the
 container is started with the devcontainer CLI):
 
@@ -162,10 +192,10 @@ container is started with the devcontainer CLI):
 Only logins stored directly in those files carry over. Logins kept in a keychain can't be read
 from the container, so they're left out and listed when the container starts. This includes
 Docker Desktop's default on Mac OS and Windows, and `helm registry login` on Mac OS. In that
-case, log in once inside the container with the same Artifactory Identity Token:
+case, log in once inside the container with the same token you use on your host:
 
 ```bash
-docker login docker.artifactory.oit.ohio.edu --username=${YOUR_OHIO_ID}
+docker login <registry> --username=<your username>
 ```
 
 That login lasts until the container is set up again. Nothing else from your host's Docker
@@ -192,17 +222,16 @@ one, you can do the following:
 
 ### Helm Credentials
 
-Ohio charts are served from the OCI repository `oci://docker.artifactory.oit.ohio.edu/charts`,
-so Helm only needs to be logged into that registry; no `helm repo add` is needed. Helm checks
-its own registry login first and then falls back to Docker's, so your Artifactory Docker login
-is normally all it needs. `adp-connect -a` on your host sets this up (it also removes the old
-`artifactory` and `artifactory-push` repositories), and only logs Helm in separately when
-Docker isn't available. To do it by hand on your host, use an Artifactory Identity Token, not
-your Ohio password, with either command:
+Charts in OCI registries need only a registry login; no `helm repo add` is needed. Helm checks
+its own registry login first and then falls back to Docker's, so a Docker login to the registry
+is normally all it needs. `adp-connect` on your host offers to log into the registries your
+profile lists, removes classic repositories the profile says they replace, and only logs Helm in
+separately when Docker isn't available. To do it by hand on your host, use the token the
+registry gives you (usually not your password), with either command:
 
 ```bash
-docker login docker.artifactory.oit.ohio.edu --username=${YOUR_OHIO_ID}
-helm registry login docker.artifactory.oit.ohio.edu --username=${YOUR_OHIO_ID}
+docker login <registry> --username=<your username>
+helm registry login <registry> --username=<your username>
 ```
 
 See [Docker and Helm Registry Credentials](#docker-and-helm-registry-credentials) for how
@@ -292,7 +321,7 @@ instead of using the image directly:
 Then, create a `Dockerfile` in `.devcontainer` using the base image, like this:
 
 ```dockerfile
-FROM docker.artifactory.oit.ohio.edu/ais/vscode-devcontainer-base:VERSION
+FROM ghcr.io/ohioit/vscode-devcontainer-base:VERSION
 
 # Customize the image as root
 

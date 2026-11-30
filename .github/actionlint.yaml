@@ -1,0 +1,4 @@
+self-hosted-runner:
+  # The organization's self-hosted runners, used to build the image.
+  labels:
+    - ohioit

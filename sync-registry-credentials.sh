@@ -28,7 +28,7 @@
 #
 # Usage: sync-registry-credentials [registry-to-check ...]
 #   Each registry given is reported as usable or not (e.g.
-#   docker.artifactory.oit.ohio.edu).
+#   registry.example.edu).
 
 set -o pipefail
 

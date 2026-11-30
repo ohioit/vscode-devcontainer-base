@@ -1,19 +1,22 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# adp-connect: sets up a developer workstation for Ohio University's ADP
-# services (Rancher/Kubernetes, Artifactory, Argo CD and GitHub).
+# adp-connect: sets up a developer workstation for a Kubernetes platform:
+# Rancher and Kubernetes, GitHub and its container registries, other container
+# registries and Argo CD. Organization-specific servers come from a profile
+# (~/.config/adp-connect/profile.yaml, installed with -P); this script names
+# no internal systems itself.
 #
 # NOTES FOR AI AGENTS / LLM ASSISTANTS
 # ------------------------------------
-# A user may ask you to "connect me to ADP" or "set up adp-connect". Read this
-# block, and the "Connecting a user with adp-connect" section of AGENTS.md in
+# A user may ask you to "connect me" or "set up adp-connect". Read this block,
+# and the "Connecting a user with adp-connect" section of AGENTS.md in
 # https://github.com/ohioit/vscode-devcontainer-base, before doing anything.
 #
 # 1. YOU MUST NOT RUN THE SETUP YOURSELF. It needs an interactive terminal
 #    (prompts, a password field) and a web browser (SSO sign-ins). Your shell
 #    has neither. The only invocations you may run yourself are:
 #      adp-connect -D -I     Install/update the CLI tools only. No prompts.
-#      adp-connect -C [-a]   Read-only status check. No prompts, prints no
+#      adp-connect -C        Read-only status check. No prompts, prints no
 #                            secrets. Ends with "NEXT:" and "RESULT:" lines.
 #    Running anything else without a terminal exits with code 2 and changes
 #    nothing.
@@ -24,35 +27,40 @@
 #           https://raw.githubusercontent.com/ohioit/vscode-devcontainer-base/refs/heads/main/adp-connect.sh \
 #           -o ~/.local/bin/adp-connect && chmod +x ~/.local/bin/adp-connect
 #       then run `adp-connect -D -I` to install the tools.
-#    b. Run `adp-connect -C -a` and read the result.
+#    b. Run `adp-connect -C` and read the result. The "profile" line says
+#       whether the user has installed their organization's profile. If not,
+#       point them to their onboarding documentation, which has it; never
+#       invent server names.
 #    c. Ask the user whether they want a short explanation of the services:
 #         Rancher     - the user interface for Kubernetes; how you get cluster access.
-#         Artifactory - where your build artifacts are stored (container
-#                       images, Helm charts, packages).
+#         Registries  - where build artifacts are stored (container images,
+#                       Helm charts, packages).
 #         Argo CD     - what deploys your stuff to Kubernetes.
 #         GitHub      - where your code and your deployment/release workflows live.
-#    d. Tell the user to run, in their own terminal (not through you):
-#         adp-connect -a   if they follow common Ohio IT practices (ask
-#                          someone if in doubt). This also sets up Artifactory
-#                          and Argo CD, which need access that may have to be
-#                          granted first.
-#         adp-connect      otherwise (Rancher, Kubernetes and GitHub only).
-#       Tell them to expect prompts and browser sign-ins, and to come back
-#       when it finishes.
-#    e. Run `adp-connect -C` (with `-a` if they used it) again to confirm.
+#    d. Tell the user to run `adp-connect` in their own terminal (not through
+#       you). It sets up Rancher, Kubernetes, GitHub and Docker/Helm logins for
+#       GitHub's container registries, then offers what their profile lists
+#       (other GitHub servers, registries, Argo CD), explaining each. Users
+#       should accept only what they know they need. Tell them to expect
+#       prompts and browser sign-ins, and to come back when it finishes.
+#       (`-a` from older instructions is accepted and does nothing.)
+#    e. Run `adp-connect -C` again to confirm. "not set up (optional...)"
+#       lines are services the user skipped; they are not a problem.
 #    Do not offer users other flags; `adp-connect -h` lists them if needed.
 #
-# 3. Reading results. "Expected services" are hosts on .ohio.edu plus the
-#    public services this script configures by default (github.com). They
-#    should work. Any other host is something the user added themselves and
-#    this project knows nothing about. If only those fail, tell the user
-#    their expected services are fine and the failures may not be a real
-#    problem. Don't troubleshoot them unless the user asks.
+# 3. Reading results. "Expected services" are hosts in the domains on the
+#    "profile.expected_domains" line, plus the public services this script
+#    configures by default (github.com). They should work. Any other host is
+#    something the user added themselves and this project knows nothing
+#    about. If only those fail, tell the user their expected services are
+#    fine and the failures may not be a real problem. Don't troubleshoot
+#    them unless the user asks.
 #
 # 4. Credentials. Never ask the user to paste tokens or passwords into chat.
 #    Never pass credentials as arguments or environment variables. Never print
 #    credential files (~/.kube/config, ~/.rancher/cli2.json,
-#    ~/.docker/config.json, ~/.config/gh/hosts.yml, the Argo CD config).
+#    ~/.docker/config.json, ~/.config/gh/hosts.yml, the Argo CD config,
+#    ~/.config/adp-connect/profile-source, which may hold a personal link).
 #    Never suggest -T (trace output contains secrets).
 #
 # 5. Troubleshooting and bug reports: see AGENTS.md. Only ever change the
@@ -68,35 +76,44 @@
 HAVE_GUM="$(which gum &>/dev/null && echo 'true')"
 TEMP_DIR=$(mktemp -d)
 SCRIPT_SOURCE_BRANCH="${SCRIPT_SOURCE_BRANCH:-main}"
-SCRIPT_SOURCE_URL="https://raw.githubusercontent.com/ohioit/vscode-devcontainer-base/refs/heads/${SCRIPT_SOURCE_BRANCH}/adp-connect.sh"
+SCRIPT_SOURCE_URL="${SCRIPT_SOURCE_URL:-https://raw.githubusercontent.com/ohioit/vscode-devcontainer-base/refs/heads/${SCRIPT_SOURCE_BRANCH}/adp-connect.sh}"
 FORCE_UPDATE="${FORCE_UPDATE:-""}"
 ENABLE_DEBUG="${ENABLE_DEBUG:-""}"
 SKIP_KUBECONFIG="${SKIP_KUBECONFIG:-""}"
 FORCE_ADD_MORE_RANCHERS="${FORCE_ADD_MORE_RANCHERS:-""}"
 FORCE_ADD_MORE_ARGOCD="${FORCE_ADD_MORE_ARGOCD:-""}"
 FORCE_ADD_MORE_GITHUB="${FORCE_ADD_MORE_GITHUB:-""}"
+FORCE_ADD_MORE_REGISTRIES="${FORCE_ADD_MORE_REGISTRIES:-""}"
 FORCE_TRACE_MODE="${FORCE_TRACE_MODE:-"false"}"
 FORCE_CURRENT_SHELL="${FORCE_CURRENT_SHELL:-"false"}"
 ONLY_DOWNLOAD="${ONLY_DOWNLOAD:-""}"
 ACCEPT_SUPPLY_CHAIN_SECURITY="${ACCEPT_SUPPLY_CHAIN_SECURITY:-""}"
-DEFAULT_RANCHER_HOSTNAME="rancher.oit.ohio.edu"
-DEFAULT_RANCHER_AUTH_PROVIDER="azureADProvider"
-DEFAULT_ARTIFACTORY_HOSTNAME="artifactory.oit.ohio.edu"
-DEFAULT_ARGOCD_HOSTNAME="argo.ops.kube.ohio.edu"
-DEFAULT_HELM_OCI_REGISTRY="docker.${DEFAULT_ARTIFACTORY_HOSTNAME}"
-DEFAULT_HELM_OCI_REPOSITORY="oci://${DEFAULT_HELM_OCI_REGISTRY}/charts"
-# Classic (non-OCI) Artifactory Helm repositories added by older versions of
-# this script. They are removed in favor of DEFAULT_HELM_OCI_REPOSITORY.
-LEGACY_HELM_REPOSITORIES=("artifactory" "artifactory-push")
+# Organization-specific settings come from the profile (see "Profiles" below).
+PROFILE_FILE="${ADP_CONNECT_PROFILE:-$HOME/.config/adp-connect/profile.yaml}"
+PROFILE_SOURCE=""
+# Where a profile installed from a link came from, so later runs can refresh
+# it. The link may be personal (signed), so it's kept private and never printed.
+PROFILE_SOURCE_FILE="$(dirname "${PROFILE_FILE}")/profile-source"
+SAVE_PROFILE=""
+# Settings from long command line options (--rancher, --registry, ...), as
+# alternating yq assignments and values. They're applied on top of the
+# installed profile to make the effective profile (see build_effective_profile).
+PROFILE_OVERRIDES=()
+# Set from the profile, or -r, after the options are read.
+DEFAULT_RANCHER_HOSTNAME=""
+DEFAULT_RANCHER_AUTH_PROVIDER=""
+RANCHER_HOSTNAME_OVERRIDE=""
 NEEDED_HELM_MAJOR_VERSION=4
-DEFAULT_GITHUB_SERVERS=("github.ohio.edu" "github.com")
-KUBE_CLIENT_CONFIG_SECRET="${KUBE_CLIENT_CONFIG_SECRET:-dev-client-saved-config}"
-KUBE_CLIENT_CONFIG_CONTEXT="${KUBE_CLIENT_CONFIG_CONTEXT:-ais-devtest}"
+# GitHub servers to set up. The profile (github.required) or -g replaces this.
+DEFAULT_GITHUB_SERVERS=("github.com")
+GITHUB_SERVERS_OVERRIDE=()
+# Offered, not required (github.optional in the profile).
+OPTIONAL_GITHUB_SERVERS=()
+# GitHub CLI token scopes needed to log Docker and Helm into GitHub's container registries.
+GITHUB_PACKAGES_SCOPES=("read:packages" "write:packages")
 SEALED_SECRETS_CONTROLLER_NAME="sealed-secrets"
 SEALED_SECRETS_CONTROLLER_NAMESPACE="sealed-secrets"
-SETUP_INTERNAL_SERVICES="false"
-USER_OHIOID=""
-ARTIFACTORY_TOKEN=""
+PROFILE_USERNAME=""
 CHECK_ONLY=""
 NEEDED_RANCHER_VERSION=2.11.3
 FAILED_SERVICES=()
@@ -228,8 +245,9 @@ confirm() {
             read REPLY
             echo
 
+            # Empty means the default, No, as [y/N] says.
             if [[ -z "${REPLY}" ]]; then
-                REPLY="Y"
+                REPLY="N"
             fi
 
             if [[ "${REPLY}" =~ ^[YyNn]$ ]]; then
@@ -243,30 +261,357 @@ confirm() {
     fi
 }
 
-get_ohioid() {
-    info "Please enter your OHIO ID for logging into services."
-    gum input --width=80 --placeholder="OHIO ID"
+# ------------------------------------------------------------------------------
+# Profiles. Everything specific to an organization (Rancher servers, registries,
+# Argo CD, optional GitHub servers, prompts) comes from a profile, so the script
+# itself names no internal systems. `-P <file|URL|->` installs one into
+# PROFILE_FILE; later runs reuse it. See profile.example.yaml for the format.
+# ------------------------------------------------------------------------------
+
+EFFECTIVE_PROFILE=""
+
+# Returns 0 if there are settings to read (an installed profile and/or command
+# line options) and yq can read them.
+have_profile() {
+    [[ -n "${EFFECTIVE_PROFILE}" ]] && [[ -f "${EFFECTIVE_PROFILE}" ]] && which yq &>/dev/null
 }
 
-get_artifactory_token() {
-    local artifactory_info
-    artifactory_info=$(cat <<-'EOF'
-	🐳 It's time to login to Artifactory.
+# Make the effective profile: the installed profile (if any) with the long
+# command line options applied on top, in order. Values are passed through the
+# environment so they're never parsed as yq expressions.
+build_effective_profile() {
+    EFFECTIVE_PROFILE="${TEMP_DIR}/effective-profile.yaml"
+    if [[ -f "${PROFILE_FILE}" ]]; then
+        cp "${PROFILE_FILE}" "${EFFECTIVE_PROFILE}"
+    else
+        echo "version: 1" > "${EFFECTIVE_PROFILE}"
+    fi
 
-    Go to https://artifactory.oit.ohio.edu and login with
-    SAML SSO (button on the bottom). Once you've logged in,
-    click on your username in the top right and select:
+    # A profile can be just lists of servers (rancher, github, registries,
+    # argocd); turn those into the full form the rest of the script reads.
+    yq -i '
+        .rancher |= (if tag == "!!seq" then {"servers": .} else . end) |
+        .github |= (if tag == "!!seq" then {"optional": .} else . end) |
+        .argocd |= (if tag == "!!seq" then {"servers": .} else . end) |
+        .github.optional |= (if tag == "!!seq" then map(if tag == "!!str" then {"host": .} else . end) else . end) |
+        .argocd.servers |= (if tag == "!!seq" then map(if tag == "!!str" then {"host": .} else . end) else . end) |
+        .registries |= (if tag == "!!seq" then map(if tag == "!!str" then {"registry": .} else . end) else . end)
+    ' "${EFFECTIVE_PROFILE}" || return 1
 
-	→ Edit Profile
-    → Generate an Identity Token. You cannot reuse an existing one.
-    → Copy the Reference Token and paste it here (click the icon next to the field to copy it).
-EOF
-    )
+    apply_profile_overrides "${PROFILE_OVERRIDES[@]}"
+}
 
-    instruction "${artifactory_info}"
-    ARTIFACTORY_TOKEN="$(gum input --password --width=80 --placeholder="Artifactory Token")"
+# Prints the organization's domains, one per line: expected_domains if set,
+# otherwise the parent domain (e.g. example.edu) of its Rancher, GitHub and
+# Argo CD servers. Registries are left out: they're often third-party.
+profile_expected_domains() {
+    if [[ -n "$(profile_values '.expected_domains[]')" ]]; then
+        profile_values '.expected_domains[]'
+        return
+    fi
 
-    echo "${ARTIFACTORY_TOKEN}" | tr -d '[:space:]'
+    {
+        [[ -n "${DEFAULT_RANCHER_HOSTNAME}" ]] && printf '%s\n' "${DEFAULT_RANCHER_HOSTNAME}"
+        profile_values '.rancher.servers[]'
+        profile_values '.github.optional[].host'
+        profile_values '.argocd.servers[].host'
+    } | awk -F. 'NF >= 2 { print $(NF - 1) "." $NF }' | sort -u
+}
+
+# Prints the organization domain host $1 is in, if any.
+expected_domain_of() {
+    local domain
+
+    for domain in $(profile_expected_domains); do
+        if [[ "$1" = "${domain}" ]] || [[ "$1" == *".${domain}" ]]; then
+            printf '%s' "${domain}"
+            return 0
+        fi
+    done
+}
+
+# Apply alternating yq assignment/value arguments to EFFECTIVE_PROFILE, in order.
+apply_profile_overrides() {
+    while [[ $# -ge 2 ]]; do
+        if ! V="$2" yq -i "$1" "${EFFECTIVE_PROFILE}"; then
+            error "❌ Couldn't apply a command line option (${1})."
+            return 1
+        fi
+        shift 2
+    done
+}
+
+# Record a long command line option as a profile setting. $1 is the option,
+# $2 its value. Returns 1 (after explaining) for unknown or misplaced options.
+add_profile_option() {
+    local option="$1"
+    local value="$2"
+    local expression=""
+
+    case "${option}" in
+        --name) expression='.name = strenv(V)' ;;
+        --support) expression='.support = strenv(V)' ;;
+        --expected-domain) expression='.expected_domains = ((.expected_domains // []) + [strenv(V)] | unique)' ;;
+        --username-label) expression='.username.label = strenv(V)' ;;
+        --username-example) expression='.username.example = strenv(V)' ;;
+        --username-domain) expression='.username.domain = strenv(V)' ;;
+        --git-name-example) expression='.git.name_example = strenv(V)' ;;
+        --git-email-example) expression='.git.email_example = strenv(V)' ;;
+        --git-email-hint) expression='.git.email_hint = strenv(V)' ;;
+        --rancher) expression='.rancher.servers = ((.rancher.servers // []) + [strenv(V)] | unique)' ;;
+        --rancher-auth-provider) expression='.rancher.auth_provider = strenv(V)' ;;
+        --github) expression='.github.required = ((.github.required // ["github.com"]) + [strenv(V)] | unique)' ;;
+        --optional-github)
+            expression='.github.optional = ((.github.optional // []) + [{"host": strenv(V)}])'
+            LAST_PROFILE_ENTRY="optional-github"
+            ;;
+        --optional-github-description) expression='.github.optional[-1].description = strenv(V)' ;;
+        --registry)
+            expression='.registries = ((.registries // []) + [{"registry": strenv(V)}])'
+            LAST_PROFILE_ENTRY="registry"
+            ;;
+        --registry-name) expression='.registries[-1].name = strenv(V)' ;;
+        --registry-helm) expression='.registries[-1].helm = strenv(V)' ;;
+        --registry-description) expression='.registries[-1].description = strenv(V)' ;;
+        --registry-username)
+            if [[ "${value}" != "profile" ]] && [[ "${value}" != "ask" ]]; then
+                error "❌ --registry-username must be \"profile\" (use the --username-* settings) or \"ask\"."
+                return 1
+            fi
+            expression='.registries[-1].username = strenv(V)'
+            ;;
+        --registry-token-instructions) expression='.registries[-1].token_instructions = strenv(V)' ;;
+        --registry-remove-helm-repository)
+            expression='.registries[-1].remove_helm_repositories = ((.registries[-1].remove_helm_repositories // []) + [strenv(V)])'
+            ;;
+        --argocd)
+            expression='.argocd.servers = ((.argocd.servers // []) + [{"host": strenv(V)}])'
+            LAST_PROFILE_ENTRY="argocd"
+            ;;
+        --argocd-description) expression='.argocd.servers[-1].description = strenv(V)' ;;
+        --sealed-secrets-controller) expression='.kubernetes.sealed_secrets.controller = strenv(V)' ;;
+        --sealed-secrets-namespace) expression='.kubernetes.sealed_secrets.namespace = strenv(V)' ;;
+        *)
+            error "❌ Unknown option ${option}. Run adp-connect -h for the list."
+            return 1
+            ;;
+    esac
+
+    # Detail options describe the entry added just before them on the command line.
+    case "${option}" in
+        --optional-github-*) [[ " ${PROFILE_ENTRIES_SEEN} " == *" optional-github "* ]] || {
+            error "❌ ${option} describes the --optional-github before it; add one first."; return 1; } ;;
+        --registry-*) [[ " ${PROFILE_ENTRIES_SEEN} " == *" registry "* ]] || {
+            error "❌ ${option} describes the --registry before it; add one first."; return 1; } ;;
+        --argocd-*) [[ " ${PROFILE_ENTRIES_SEEN} " == *" argocd "* ]] || {
+            error "❌ ${option} describes the --argocd before it; add one first."; return 1; } ;;
+    esac
+    if [[ -n "${LAST_PROFILE_ENTRY}" ]]; then
+        PROFILE_ENTRIES_SEEN="${PROFILE_ENTRIES_SEEN} ${LAST_PROFILE_ENTRY}"
+        LAST_PROFILE_ENTRY=""
+    fi
+
+    PROFILE_OVERRIDES+=("${expression}" "${value}")
+}
+LAST_PROFILE_ENTRY=""
+PROFILE_ENTRIES_SEEN=""
+
+# Prints one value from the profile (a yq path such as .rancher.auth_provider),
+# or $2 when the profile doesn't set it.
+profile_value() {
+    local value=""
+
+    if have_profile; then
+        value=$(yq -r "($1) // \"\"" "${EFFECTIVE_PROFILE}" 2>/dev/null)
+    fi
+
+    printf '%s' "${value:-$2}"
+}
+
+# Prints each value of a profile list (a yq path such as .rancher.servers[]), one per line.
+profile_values() {
+    if have_profile; then
+        yq -r "($1) // \"\"" "${EFFECTIVE_PROFILE}" 2>/dev/null | grep -v '^$'
+    fi
+}
+
+# Prints a link without its query string, which may hold a personal signature.
+link_without_query() {
+    printf '%s' "${1%%\?*}"
+}
+
+# Download and check a profile into $2. Returns 0 if it's an adp-connect profile.
+fetch_profile() {
+    local source="$1"
+    local destination="$2"
+
+    if [[ "${source}" = "-" ]]; then
+        cat > "${destination}"
+    elif [[ "${source}" =~ ^https?:// ]]; then
+        curl -fsSL --max-time 30 "${source}" -o "${destination}" 2>/dev/null || return 1
+    elif [[ -f "${source}" ]]; then
+        cp "${source}" "${destination}"
+    else
+        return 1
+    fi
+
+    [[ "$(yq -r '.version // ""' "${destination}" 2>/dev/null)" = "1" ]]
+}
+
+# Install a profile from a file, an https:// link or - (stdin) into PROFILE_FILE.
+# A link is remembered so later runs refresh the profile from it.
+install_profile() {
+    local source="$1"
+    local downloaded="${TEMP_DIR}/profile.yaml"
+
+    if ! fetch_profile "${source}" "${downloaded}"; then
+        if [[ "${source}" =~ ^https?:// ]]; then
+            error "❌ Couldn't download an adp-connect profile from $(link_without_query "${source}"). If the \
+link came from your onboarding documentation, it may have expired: reload the page and copy the command again."
+        else
+            error "❌ ${source} isn't an adp-connect profile."
+        fi
+        return 1
+    fi
+
+    mkdir -p "$(dirname "${PROFILE_FILE}")" && cp "${downloaded}" "${PROFILE_FILE}" && chmod 644 "${PROFILE_FILE}" || return 1
+
+    if [[ "${source}" =~ ^https?:// ]]; then
+        (umask 077 && printf '%s\n' "${source}" > "${PROFILE_SOURCE_FILE}")
+        info "🎉 Saved your profile from $(link_without_query "${source}"). It's refreshed from that link on every run."
+    else
+        rm -f "${PROFILE_SOURCE_FILE}"
+        info "🎉 Saved the profile to ${PROFILE_FILE}."
+    fi
+}
+
+# Refresh the installed profile from the link it came from. If that fails
+# (offline, or a signed link has expired), keep using the saved copy.
+refresh_profile() {
+    local source refreshed="${TEMP_DIR}/refreshed-profile.yaml"
+
+    [[ -f "${PROFILE_SOURCE_FILE}" ]] && [[ -f "${PROFILE_FILE}" ]] || return 0
+    source=$(head -n 1 "${PROFILE_SOURCE_FILE}")
+    [[ "${source}" =~ ^https?:// ]] || return 0
+
+    if with_spinner "Refreshing your profile..." fetch_profile "${source}" "${refreshed}"; then
+        if ! cmp -s "${refreshed}" "${PROFILE_FILE}"; then
+            cp "${refreshed}" "${PROFILE_FILE}" && info "🎉 Your profile was updated from $(link_without_query "${source}")."
+        fi
+    else
+        warn "Couldn't refresh your profile from $(link_without_query "${source}"), so the saved copy is used. \
+If its link has expired, get a new one by rerunning the command from your onboarding documentation."
+    fi
+}
+
+# Read the settings the profile and the long options provide, then apply -r
+# and -g on top.
+apply_profile() {
+    local server
+
+    if which yq &>/dev/null; then
+        build_effective_profile || return 1
+    fi
+
+    DEFAULT_RANCHER_HOSTNAME=$(profile_value '.rancher.servers[0]' "")
+    DEFAULT_RANCHER_AUTH_PROVIDER=$(profile_value '.rancher.auth_provider' "")
+    if [[ -n "${RANCHER_HOSTNAME_OVERRIDE}" ]]; then
+        # The profile's login provider only applies to the profile's servers.
+        if ! profile_values '.rancher.servers[]' | grep -qxF "${RANCHER_HOSTNAME_OVERRIDE}"; then
+            DEFAULT_RANCHER_AUTH_PROVIDER=""
+        fi
+        DEFAULT_RANCHER_HOSTNAME="${RANCHER_HOSTNAME_OVERRIDE}"
+    fi
+
+    if [[ -n "$(profile_values '.github.required[]')" ]]; then
+        DEFAULT_GITHUB_SERVERS=()
+        while IFS= read -r server; do
+            DEFAULT_GITHUB_SERVERS+=("${server}")
+        done < <(profile_values '.github.required[]')
+    fi
+    if [[ ${#GITHUB_SERVERS_OVERRIDE[@]} -gt 0 ]]; then
+        DEFAULT_GITHUB_SERVERS=("${GITHUB_SERVERS_OVERRIDE[@]}")
+    fi
+
+    OPTIONAL_GITHUB_SERVERS=()
+    while IFS= read -r server; do
+        is_in_array "${server}" "${DEFAULT_GITHUB_SERVERS[@]}" || OPTIONAL_GITHUB_SERVERS+=("${server}")
+    done < <(profile_values '.github.optional[].host')
+
+    SEALED_SECRETS_CONTROLLER_NAME=$(profile_value '.kubernetes.sealed_secrets.controller' "sealed-secrets")
+    SEALED_SECRETS_CONTROLLER_NAMESPACE=$(profile_value '.kubernetes.sealed_secrets.namespace' "sealed-secrets")
+}
+
+# Who to ask for help, for error messages.
+support_contact() {
+    profile_value '.support' "whoever supports your development setup"
+}
+
+# Ask for a username for service $1 and print it. With a domain ($2, or
+# username.domain from the profile), both "name" and "name@domain" are
+# accepted, any other domain is rejected, and the bare name is printed.
+# Prints nothing if the user leaves it empty.
+get_username() {
+    local service="$1"
+    local domain="${2:-}"
+    local label example entry id entry_domain
+
+    [[ -z "${domain}" ]] && domain=$(profile_value '.username.domain' "")
+    label=$(profile_value '.username.label' "username")
+    example=$(profile_value '.username.example' "jsmith")
+
+    while true; do
+        if [[ -n "${domain}" ]]; then
+            info "Enter your ${domain} ${label} for ${service}, for example ${example}. ${example}@${domain} \
+works too, but no other email address does. Leave it empty to skip." >&2
+            entry=$(gum input --width=80 --placeholder="${label}, e.g. ${example} or ${example}@${domain}")
+        else
+            info "Enter your ${label} for ${service}. Leave it empty to skip." >&2
+            entry=$(gum input --width=80 --placeholder="Your ${label} for ${service}")
+        fi
+        entry="${entry//[[:space:]]/}"
+
+        if [[ -z "${entry}" ]]; then
+            return 0
+        fi
+
+        id="${entry}"
+        if [[ -n "${domain}" ]]; then
+            id="${entry%@*}"
+            if [[ "${entry}" == *@* ]]; then
+                entry_domain=$(printf '%s' "${entry#*@}" | tr '[:upper:]' '[:lower:]')
+                if [[ "${entry_domain}" != "$(printf '%s' "${domain}" | tr '[:upper:]' '[:lower:]')" ]]; then
+                    warn "${entry} isn't a ${domain} account. Enter it like ${example} or ${example}@${domain}." >&2
+                    continue
+                fi
+            fi
+
+            if ! [[ "${id}" =~ ^[A-Za-z0-9._-]+$ ]]; then
+                warn "${entry} doesn't look like a ${domain} ${label}. Enter it like ${example} or ${example}@${domain}." >&2
+                continue
+            fi
+
+            id=$(printf '%s' "${id}" | tr '[:upper:]' '[:lower:]')
+        fi
+
+        printf '%s' "${id}"
+        return 0
+    done
+}
+
+# Show how to get a token for a registry ($2, from the profile), ask for it
+# and print it.
+get_registry_token() {
+    local name="$1"
+    local instructions="$2"
+    local token
+
+    if [[ -n "${instructions}" ]]; then
+        instruction "${instructions}"
+    fi
+
+    token=$(gum input --password --width=80 --placeholder="Your token for ${name}")
+    printf '%s' "${token}" | tr -d '[:space:]'
 }
 
 compare_versions() {
@@ -531,11 +876,12 @@ helm_registry_login_source() {
     fi
 }
 
-# Prints the names of legacy Artifactory Helm repositories that are still configured.
+# Prints the classic Helm repositories the profile says to remove
+# (registries[].remove_helm_repositories) that are still configured.
 legacy_helm_repositories() {
     local repo
 
-    for repo in "${LEGACY_HELM_REPOSITORIES[@]}"; do
+    for repo in $(profile_values '.registries[].remove_helm_repositories[]'); do
         if helm repo list -o yaml 2>/dev/null | yq -r '.[].name' 2>/dev/null | grep -qx "${repo}"; then
             echo "${repo}"
         fi
@@ -583,7 +929,7 @@ rancher_auth_provider() {
 
     if [[ -z "${providers}" ]]; then
         # Couldn't ask the server; fall back to the default for the default server only.
-        if [[ "${host}" = "${DEFAULT_RANCHER_HOSTNAME}" ]]; then
+        if [[ "${host}" = "${DEFAULT_RANCHER_HOSTNAME}" ]] || profile_values '.rancher.servers[]' | grep -qxF "${host}"; then
             printf '%s' "${DEFAULT_RANCHER_AUTH_PROVIDER}"
         fi
         return 0
@@ -673,11 +1019,14 @@ remove_rancher_entry() {
 
 # Run a command with a spinner so slow network calls don't look like a hang.
 # Exit code and stdout pass through. Without gum or a terminal it just runs.
+# gum spin can only start programs, so this script's own functions run
+# directly, without a spinner; put the spinner around the slow command inside
+# the function instead.
 with_spinner() {
     local title="$1"
     shift
 
-    if [[ "${HAVE_GUM}" ]] && [ -t 2 ]; then
+    if [[ "${HAVE_GUM}" ]] && [ -t 2 ] && ! typeset -f "$1" >/dev/null 2>&1; then
         gum spin --show-error --title="${title}" -- "$@"
     else
         "$@"
@@ -851,6 +1200,305 @@ record_failure() {
 }
 
 # ------------------------------------------------------------------------------
+# Container registries (Docker and Helm). Helm falls back to Docker's logins,
+# so one `docker login` serves both. Without a usable Docker, Helm is logged in
+# directly instead. Passwords and tokens are always passed on stdin.
+# ------------------------------------------------------------------------------
+DOCKER_STATE=""
+
+# Returns 0 if Docker can be used. Explains once per run why it can't.
+docker_usable() {
+    if [[ -z "${DOCKER_STATE}" ]]; then
+        if ! which docker &>/dev/null; then
+            DOCKER_STATE="not-installed"
+            warn "🚨 Docker isn't installed, so registry logins below are saved for Helm only and you won't \
+be able to pull or push images. To use Docker, install it yourself (on Windows, inside WSL) and rerun adp-connect."
+        elif ! docker ps &>/dev/null; then
+            DOCKER_STATE="not-running"
+            warn "🚨 Docker isn't running or your user can't use it ('docker ps' fails), so registry logins \
+below are saved for Helm only. Start Docker and rerun adp-connect to log Docker in too."
+        else
+            DOCKER_STATE="usable"
+        fi
+    fi
+
+    [[ "${DOCKER_STATE}" = "usable" ]]
+}
+
+# Returns 0 if Docker (or, without Docker, Helm) already has a login for registry $1.
+# With Docker, the saved login is checked against the registry.
+registry_logged_in() {
+    local registry="$1"
+
+    if docker_usable; then
+        # shellcheck disable=SC2016 # $1 is expanded by the inner sh, on purpose.
+        with_spinner "Checking your login to ${registry}..." \
+            sh -c 'docker login "$1" < /dev/null > /dev/null 2>&1' _ "${registry}"
+    else
+        [[ -n "$(helm_registry_login_source "${registry}")" ]]
+    fi
+}
+
+# Log Docker (or, without Docker, Helm) into registry $1 as user $2. The
+# password or token is read from stdin so it never shows in the process list.
+registry_login() {
+    local registry="$1"
+    local username="$2"
+
+    if docker_usable; then
+        docker login "${registry}" --username "${username}" --password-stdin >/dev/null
+    else
+        helm registry login "${registry}" --username "${username}" --password-stdin >/dev/null
+    fi
+}
+
+# Prints the registries Docker and Helm have logins for, one per line.
+registry_logins() {
+    local config
+
+    for config in "${DOCKER_CONFIG:-$HOME/.docker}/config.json" "$(helm env HELM_REGISTRY_CONFIG 2>/dev/null)"; do
+        [[ -f "${config}" ]] || continue
+        yq -p json -r '((.auths // {}) + (.credHelpers // {})) | keys | .[]' "${config}" 2>/dev/null
+    done | sort -u
+}
+
+# Prints the container registry host of GitHub server $1 (ghcr.io for
+# github.com, containers.<host> for GitHub Enterprise Server), or nothing if
+# it doesn't have one. A registry answers /v2/ with 401 (sign in first).
+github_container_registry() {
+    local host="$1"
+    local registry="containers.${host}"
+
+    if [[ "${host}" = "github.com" ]]; then
+        registry="ghcr.io"
+    fi
+
+    if [[ "$(with_spinner "Looking for the container registry of ${host}..." \
+            curl -s -o /dev/null -w '%{http_code}' --connect-timeout 5 --max-time 10 "https://${registry}/v2/")" = "401" ]]; then
+        printf '%s' "${registry}"
+    fi
+}
+
+# Returns 0 if the GitHub CLI's token for server $1 has every scope in
+# GITHUB_PACKAGES_SCOPES. Reads the scopes the server reports for the token.
+github_has_packages_scopes() {
+    local scopes scope
+
+    scopes=$(with_spinner "Checking the GitHub CLI's permissions on $1..." \
+        gh api --hostname "$1" --include user 2>/dev/null | tr -d '\r' | \
+        grep -i '^x-oauth-scopes:' | cut -d: -f2- | tr -d ' ')
+
+    for scope in "${GITHUB_PACKAGES_SCOPES[@]}"; do
+        printf '%s' ",${scopes}," | grep -qF ",${scope}," || return 1
+    done
+}
+
+# Log Docker and Helm into the container registry of GitHub server $1, as the
+# account the GitHub CLI is signed in with and using its token. Asks GitHub
+# for package permissions first if the token doesn't have them.
+setup_github_registry() {
+    local host="$1"
+    local registry login
+
+    registry=$(github_container_registry "${host}")
+    if [[ -z "${registry}" ]]; then
+        info "${host} doesn't have a container registry, or it couldn't be reached, so Docker and Helm aren't logged into one for it."
+        return 0
+    fi
+
+    if registry_logged_in "${registry}"; then
+        info "🎉 You're already logged into ${registry}!"
+        return 0
+    fi
+
+    if ! github_has_packages_scopes "${host}"; then
+        info "🔐 To use ${registry} (container images and Helm charts on ${host}), the GitHub CLI needs \
+permission to read and publish packages. Approve it in your browser."
+        if ! gh auth refresh --hostname "${host}" --scopes "$(IFS=,; printf '%s' "${GITHUB_PACKAGES_SCOPES[*]}")"; then
+            record_failure "Container registry ${registry}: ${host} didn't grant package permissions."
+            return 1
+        fi
+    fi
+
+    login=$(gh api --hostname "${host}" user --jq .login 2>/dev/null)
+    if [[ -n "${login}" ]] && gh auth token --hostname "${host}" | registry_login "${registry}" "${login}"; then
+        info "🎉 Logged into ${registry} as ${login}!"
+        return 0
+    fi
+
+    record_failure "Container registry ${registry}: login failed."
+    return 1
+}
+
+REGISTRIES_OFFERED="false"
+
+# Offer to log Docker and Helm into each registry the profile lists
+# (registries[]), unless they already are.
+# Prints a registry's default display name: "Artifactory" for an Artifactory
+# registry (recognized by its hostname), otherwise the hostname.
+registry_default_name() {
+    if [[ "$1" == *artifactory* ]]; then
+        printf '%s' "Artifactory"
+    else
+        printf '%s' "$1"
+    fi
+}
+
+# Prints how to get a token for registry $1, for registries adp-connect
+# recognizes (Artifactory), or nothing.
+registry_default_instructions() {
+    if [[ "$1" == *artifactory* ]]; then
+        printf '%s' "Go to https://${1#docker.} and sign in. Click your username at the top right and choose \
+Edit Profile, then Generate an Identity Token (you can't reuse an existing one). Copy the token and paste it here."
+    fi
+}
+
+# Ask for a username and token and log Docker (or Helm) into registry $1,
+# called $2. $3 is the username mode: "profile" (the shared username),
+# "ask", or empty (shared for registries in the organization's domains, where
+# name@domain is accepted). $4 is how to get a token, $5 the Helm repository
+# the login covers, if any. Returns 0 if logged in.
+log_into_registry() {
+    local registry="$1"
+    local name="$2"
+    local username_mode="$3"
+    local instructions="$4"
+    local helm="$5"
+    local username_domain="" username token
+
+    if [[ "${username_mode}" != "ask" ]]; then
+        username_domain=$(expected_domain_of "${registry}")
+    fi
+    if [[ "${username_mode}" = "profile" ]] || [[ -n "${username_domain}" ]]; then
+        [[ -z "${PROFILE_USERNAME}" ]] && PROFILE_USERNAME="$(get_username "${name}" "${username_domain}")"
+        username="${PROFILE_USERNAME}"
+    else
+        username="$(get_username "${name}" "")"
+    fi
+
+    if [[ -z "${username}" ]]; then
+        warn "Skipping ${name}. Rerun adp-connect whenever you want to set it up."
+        return 1
+    fi
+
+    while true; do
+        token="$(get_registry_token "${name}" "${instructions}")"
+
+        if [[ -z "${token}" ]]; then
+            warn "Skipping ${name}. Rerun adp-connect whenever you want to set it up."
+            return 1
+        fi
+
+        if registry_login "${registry}" "${username}" <<< "${token}"; then
+            token=""
+            if [[ -n "${helm}" ]]; then
+                info "🎉 Logged into ${name}! Docker and Helm can now use ${registry} and ${helm}."
+            else
+                info "🎉 Logged into ${name}! Docker and Helm can now use ${registry}."
+            fi
+            return 0
+        fi
+
+        token=""
+        if ! confirm "Logging into ${name} as ${username} failed. Do you want to try again with a new token?"; then
+            record_failure "${name} ${registry}: login failed."
+            return 1
+        fi
+    done
+}
+
+# Offer to log Docker and Helm into each registry the profile lists
+# (registries[]), unless they already are.
+setup_profile_registries() {
+    local count index name registry described_as description
+
+    count=$(profile_value '.registries | length' "0")
+    for ((index = 0; index < count; index++)); do
+        registry=$(profile_value ".registries[${index}].registry" "")
+        [[ -n "${registry}" ]] || continue
+
+        name=$(profile_value ".registries[${index}].name" "$(registry_default_name "${registry}")")
+
+        if registry_logged_in "${registry}"; then
+            info "🎉 You're already logged into ${name} (${registry})!"
+            continue
+        fi
+
+        REGISTRIES_OFFERED="true"
+        described_as="${name} (${registry})"
+        [[ "${name}" = "${registry}" ]] && described_as="${registry}"
+        description=$(profile_value ".registries[${index}].description" \
+            "${described_as} is a container registry for images and Helm charts. Choose Yes only if you \
+know you need it. Your account may need to be given access first.")
+        instruction "📦 ${description}"
+
+        if ! confirm "Do you want to set up ${name}?"; then
+            info "Skipping ${name}. Rerun adp-connect whenever you want to set it up."
+            continue
+        fi
+
+        log_into_registry "${registry}" "${name}" \
+            "$(profile_value ".registries[${index}].username" "")" \
+            "$(profile_value ".registries[${index}].token_instructions" "$(registry_default_instructions "${registry}")")" \
+            "$(profile_value ".registries[${index}].helm" "")"
+    done
+}
+
+# Like the Rancher servers, offer to log into more registries the first time
+# registries are set up (the profile's were offered, a first run without a
+# profile, or no registry logins at all yet), or always with -O.
+setup_additional_registries() {
+    local registry
+
+    if [[ "${FORCE_ADD_MORE_REGISTRIES}" != "true" ]] && [[ "${REGISTRIES_OFFERED}" != "true" ]] && \
+       [[ "${NO_PROFILE_FIRST_RUN}" != "true" ]] && [[ -n "$(registry_logins)" ]]; then
+        return 0
+    fi
+
+    instruction "📦 Container registries store container images and Helm charts, such as your \
+organization's Artifactory. If you use one, adp-connect can log Docker and Helm into it."
+
+    while true; do
+        info "Docker and Helm are logged into these container registries:"
+
+        gum style \
+            --border-foreground=212 \
+            --border=double \
+            --align=center \
+            --width=50 \
+            --margin="1 2" \
+            --padding="2 4 " \
+            "$(registry_logins | grep . || echo "(none)")"
+
+        if ! confirm "Are there any additional container registries you want to set up?"; then
+            break
+        fi
+
+        registry=$(gum input --width=80 --placeholder="Registry hostname, e.g. docker.artifactory.example.edu or quay.io")
+        registry="${registry//[[:space:]]/}"
+        registry="${registry#*://}"
+        registry="${registry%%/*}"
+
+        if [[ -z "${registry}" ]]; then
+            break
+        fi
+
+        if registry_logged_in "${registry}"; then
+            info "🎉 You're already logged into ${registry}!"
+            continue
+        fi
+
+        if [[ -z "$(registry_default_instructions "${registry}")" ]]; then
+            instruction "adp-connect doesn't know how ${registry} signs you in. Find out your username for it \
+and create a token (or use a password) before continuing, because you'll be asked for both."
+        fi
+
+        log_into_registry "${registry}" "$(registry_default_name "${registry}")" "" \
+            "$(registry_default_instructions "${registry}")" ""
+    done
+}
+
+# ------------------------------------------------------------------------------
 # Status check (-C). Read-only, needs no terminal, and must never print
 # credentials, usernames, emails or file contents. Every host is treated the
 # same way.
@@ -907,15 +1555,47 @@ script_checksum() {
     fi
 }
 
+# One status line for a container registry login. $3 is "required" for logins
+# a rerun sets up by itself (GitHub's registries) or "optional" for ones the
+# user may have declined (Artifactory, registries they added).
+status_registry() {
+    local key="$1"
+    local registry="$2"
+    local kind="$3"
+    local docker_works="false"
+    local helm_source=""
+
+    if which docker &>/dev/null && docker ps &>/dev/null; then
+        docker_works="true"
+
+        # With a saved login this checks it against the registry; without one it fails.
+        if docker login "${registry}" < /dev/null &>/dev/null; then
+            status_line "${key}" "ok"
+            return
+        elif registry_config_has_login "${DOCKER_CONFIG:-$HOME/.docker}/config.json" "${registry}"; then
+            status_line "${key}" "expired (a rerun logs in again)"
+            return
+        fi
+    fi
+
+    if which helm &>/dev/null; then
+        helm_source="$(helm_registry_login_source "${registry}")"
+    fi
+
+    if [[ "${helm_source}" = "helm" ]] || { [[ "${docker_works}" = "false" ]] && [[ -n "${helm_source}" ]]; }; then
+        status_line "${key}" "ok (Helm only; not verified)"
+    elif [[ "${kind}" = "required" ]]; then
+        status_line "${key}" "missing (not logged in)"
+    else
+        status_info "${key}" "not set up (optional; adp-connect offers it)"
+    fi
+}
+
 run_status_check() {
-    local tool server token http_code output rc host context cluster
+    local tool server token http_code output rc host context cluster registry
     local next_command="adp-connect"
     local repo line
-    local -a rancher_servers github_servers contexts argocd_lines
-
-    if [[ "${SETUP_INTERNAL_SERVICES}" = "true" ]]; then
-        next_command="adp-connect -a"
-    fi
+    local -a rancher_servers github_servers signed_in_github_servers checked_registries contexts argocd_lines
 
     echo "[environment]"
     status_info "os" "${LOCAL_OS}/$(uname -m)"
@@ -964,29 +1644,39 @@ run_status_check() {
     else
         status_info "browser_opener" "missing (browser sign-ins must be done by copying URLs)"
     fi
-    if status_host_reachable "https://${DEFAULT_RANCHER_HOSTNAME}/ping"; then
-        status_info "network.${DEFAULT_RANCHER_HOSTNAME}" "ok"
+    if [[ -f "${PROFILE_FILE}" ]]; then
+        if [[ -f "${PROFILE_SOURCE_FILE}" ]]; then
+            status_info "profile" "installed (${PROFILE_FILE}), refreshed each run from $(link_without_query "$(head -n 1 "${PROFILE_SOURCE_FILE}")")"
+        else
+            status_info "profile" "installed (${PROFILE_FILE})"
+        fi
     else
-        status_line "network.${DEFAULT_RANCHER_HOSTNAME}" "unreachable (check VPN/network)"
+        status_info "profile" "none (adp-connect -P <file> installs your team's profile, if it has one)"
+    fi
+    if [[ ${#PROFILE_OVERRIDES[@]} -gt 0 ]]; then
+        status_info "profile.options" "$(( ${#PROFILE_OVERRIDES[@]} / 2 )) settings from the command line"
+    fi
+    if have_profile && [[ -n "$(profile_expected_domains)" ]]; then
+        status_info "profile.expected_domains" "$(profile_expected_domains | tr '\n' ' ' | sed 's/ $//')"
+    fi
+    if [[ -n "${DEFAULT_RANCHER_HOSTNAME}" ]]; then
+        if status_host_reachable "https://${DEFAULT_RANCHER_HOSTNAME}/ping"; then
+            status_info "network.${DEFAULT_RANCHER_HOSTNAME}" "ok"
+        else
+            status_line "network.${DEFAULT_RANCHER_HOSTNAME}" "unreachable (check VPN/network)"
+        fi
     fi
     status_info "adp-connect.sha256" "$(script_checksum)"
 
     echo
     echo "[services]"
-    for tool in gum yq rancher kubectl kubeseal helm skaffold gh; do
+    for tool in gum yq rancher kubectl kubeseal helm skaffold gh argocd; do
         if which "${tool}" &>/dev/null; then
             status_info "tool.${tool}" "ok"
         else
             status_line "tool.${tool}" "missing"
         fi
     done
-    if [[ "${SETUP_INTERNAL_SERVICES}" = "true" ]]; then
-        if which argocd &>/dev/null; then
-            status_info "tool.argocd" "ok"
-        else
-            status_line "tool.argocd" "missing"
-        fi
-    fi
 
     # Rancher
     rancher_servers=()
@@ -1085,6 +1775,13 @@ run_status_check() {
         done < <(yq -r '. | keys | .[]' "$HOME/.config/gh/hosts.yml" 2>/dev/null)
     fi
 
+    signed_in_github_servers=()
+    for host in "${OPTIONAL_GITHUB_SERVERS[@]}"; do
+        if ! is_in_array "${host}" "${github_servers[@]}"; then
+            status_info "github.${host}" "not set up (optional; adp-connect offers it)"
+        fi
+    done
+
     for host in "${github_servers[@]}"; do
         if ! which gh &>/dev/null; then
             status_line "github.${host}" "missing (gh not installed)"
@@ -1092,6 +1789,7 @@ run_status_check() {
             status_line "github.${host}" "unreachable"
         elif gh auth status --hostname="${host}" &>/dev/null; then
             status_line "github.${host}" "ok"
+            signed_in_github_servers+=("${host}")
         else
             status_line "github.${host}" "missing (not signed in)"
         fi
@@ -1108,64 +1806,65 @@ run_status_check() {
         status_line "git.user.email" "missing"
     fi
 
-    if [[ "${SETUP_INTERNAL_SERVICES}" = "true" ]]; then
-        # Artifactory: Docker registry
-        host="docker.${DEFAULT_ARTIFACTORY_HOSTNAME}"
-        if ! which docker &>/dev/null || ! docker ps &>/dev/null; then
-            status_line "artifactory.docker (${host})" "missing (docker is not installed or not running)"
-        elif ! status_host_reachable "https://${host}"; then
-            status_line "artifactory.docker (${host})" "unreachable"
-        elif docker login "${host}" <<< "" &>/dev/null; then
-            status_line "artifactory.docker (${host})" "ok"
-        else
-            status_line "artifactory.docker (${host})" "missing (not logged in)"
+    # Container registries (Docker and Helm). The status never includes usernames.
+    checked_registries=()
+    for host in "${signed_in_github_servers[@]}"; do
+        registry="$(github_container_registry "${host}")"
+        if [[ -n "${registry}" ]]; then
+            status_registry "registry.github.${host} (${registry})" "${registry}" "required"
+            checked_registries+=("${registry}")
         fi
+    done
 
-        # Artifactory: Helm OCI repository
-        if ! which helm &>/dev/null; then
-            status_line "artifactory.helm (${DEFAULT_HELM_OCI_REPOSITORY})" "missing (helm not installed)"
-        elif [[ "$(helm_registry_login_source "${DEFAULT_HELM_OCI_REGISTRY}")" = "helm" ]]; then
-            status_line "artifactory.helm (${DEFAULT_HELM_OCI_REPOSITORY})" "ok"
-        elif [[ "$(helm_registry_login_source "${DEFAULT_HELM_OCI_REGISTRY}")" = "docker" ]]; then
-            status_line "artifactory.helm (${DEFAULT_HELM_OCI_REPOSITORY})" "ok (uses the Docker login)"
-        else
-            status_line "artifactory.helm (${DEFAULT_HELM_OCI_REPOSITORY})" "missing (not logged in)"
+    # The profile's registries (registries[]); the user may have declined them.
+    while IFS= read -r registry; do
+        if [[ -n "${registry}" ]] && ! is_in_array "${registry}" "${checked_registries[@]}"; then
+            status_registry "registry.${registry}" "${registry}" "optional"
+            checked_registries+=("${registry}")
         fi
+    done < <(profile_values '.registries[].registry')
 
-        if which helm &>/dev/null; then
-            for repo in $(legacy_helm_repositories); do
-                status_line "artifactory.helm.legacy.${repo}" "expired (old non-OCI repository; a rerun removes it)"
-            done
-        fi
-
-        # Argo CD. `--argocd-context` avoids switching the user's current context.
-        if which argocd &>/dev/null; then
-            argocd_lines=()
-            # `argocd context` fails with "No local configuration found" when nothing is set up.
-            if output=$(argocd context 2>/dev/null); then
-                while IFS= read -r line; do
-                    [[ -n "${line// /}" ]] && argocd_lines+=("${line}")
-                done < <(printf '%s\n' "${output}" | grep -v '^CURRENT' | sed 's/^\*//')
+    if which yq &>/dev/null; then
+        while IFS= read -r registry; do
+            if [[ -n "${registry}" ]] && ! is_in_array "${registry}" "${checked_registries[@]}"; then
+                status_registry "registry.${registry}" "${registry}" "optional"
             fi
+        done < <(registry_logins)
+    fi
 
-            if [[ ${#argocd_lines[@]} -eq 0 ]]; then
-                status_line "argocd" "missing (no Argo CD servers configured)"
-            fi
+    if which helm &>/dev/null; then
+        for repo in $(legacy_helm_repositories); do
+            status_line "helm.legacy.${repo}" "expired (old non-OCI repository; a rerun removes it)"
+        done
+    fi
 
-            for line in "${argocd_lines[@]}"; do
-                context=$(printf '%s' "${line}" | awk '{ print $1 }')
-                host=$(printf '%s' "${line}" | awk '{ print $2 }' | sed 's|:.*||')
-
-                output=$(argocd version --argocd-context "${context}" --grpc-web 2>&1 >/dev/null)
-                rc=$?
-
-                if [[ ${rc} -eq 0 ]]; then
-                    status_line "argocd.${context} (${host})" "ok"
-                else
-                    status_line "argocd.${context} (${host})" "$(status_classify_error "${output}")"
-                fi
-            done
+    # Argo CD. `--argocd-context` avoids switching the user's current context.
+    if which argocd &>/dev/null; then
+        argocd_lines=()
+        # `argocd context` fails with "No local configuration found" when nothing is set up.
+        if output=$(argocd context 2>/dev/null); then
+            while IFS= read -r line; do
+                [[ -n "${line// /}" ]] && argocd_lines+=("${line}")
+            done < <(printf '%s\n' "${output}" | grep -v '^CURRENT' | sed 's/^\*//')
         fi
+
+        if [[ ${#argocd_lines[@]} -eq 0 ]]; then
+            status_info "argocd" "not set up (optional; adp-connect offers it)"
+        fi
+
+        for line in "${argocd_lines[@]}"; do
+            context=$(printf '%s' "${line}" | awk '{ print $1 }')
+            host=$(printf '%s' "${line}" | awk '{ print $2 }' | sed 's|:.*||')
+
+            output=$(argocd version --argocd-context "${context}" --grpc-web 2>&1 >/dev/null)
+            rc=$?
+
+            if [[ ${rc} -eq 0 ]]; then
+                status_line "argocd.${context} (${host})" "ok"
+            else
+                status_line "argocd.${context} (${host})" "$(status_classify_error "${output}")"
+            fi
+        done
     fi
 
     echo
@@ -1392,7 +2091,7 @@ and enter the number in the first column. Last, you'll pick your default namespa
                 DEFAULT_NAMESPACE=$(printf '%s' "${AVAILABLE_NAMESPACES}" | gum choose --select-if-one --ordered)
 
                 if ! [[ "$DEFAULT_NAMESPACE" =~ ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$ ]]; then
-                    warn "The namespace you selected (${DEFAULT_NAMESPACE}) is not a valid Kubernetes namespace name. This should not happen, please let ADP know and select a differnt namespace."
+                    warn "The namespace you selected (${DEFAULT_NAMESPACE}) is not a valid Kubernetes namespace name. This should not happen, please let $(support_contact) know and select a different namespace."
                     DEFAULT_NAMESPACE=""
                     continue
                 fi
@@ -1405,7 +2104,42 @@ and enter the number in the first column. Last, you'll pick your default namespa
     KUBECONFIG="$HOME/.kube/config.incomplete" kubectl config use-context "${RANCHER_CURRENT_CLUSTER}" >/dev/null
 }
 
-while getopts "udThIRAGDKSaCc:s:r:g:" arg; do
+# Long options (--rancher, --registry, ...) set what a profile can set, so a
+# profile isn't required. Take them out first; getopts handles the rest.
+SHORT_ARGS=()
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --)
+            shift
+            SHORT_ARGS+=("$@")
+            break
+            ;;
+        --help) SHORT_ARGS+=("-h"); shift ;;
+        --save-profile) SAVE_PROFILE="true"; shift ;;
+        --profile=*) PROFILE_SOURCE="${1#*=}"; shift ;;
+        --profile)
+            [[ $# -ge 2 ]] || { error "❌ --profile needs a value."; exit 1; }
+            PROFILE_SOURCE="$2"
+            shift 2
+            ;;
+        --*=*)
+            add_profile_option "${1%%=*}" "${1#*=}" || exit 1
+            shift
+            ;;
+        --*)
+            [[ $# -ge 2 ]] || { error "❌ $1 needs a value."; exit 1; }
+            add_profile_option "$1" "$2" || exit 1
+            shift 2
+            ;;
+        *)
+            SHORT_ARGS+=("$1")
+            shift
+            ;;
+    esac
+done
+set -- "${SHORT_ARGS[@]}"
+
+while getopts "udThIRAGODKSaCP:r:g:" arg; do
     case $arg in
         h) echo "Usage: $0 [options]"
            echo
@@ -1416,16 +2150,44 @@ while getopts "udThIRAGDKSaCc:s:r:g:" arg; do
            echo "  -D           Only download tools, do not configure anything."
            echo "  -I           Accept supply chain security risks without prompting."
            echo "  -R           Prompt to add additional Rancher servers even if some are already configured."
-           echo "  -A           Prompt to add additional ArgoCD servers even if some area already configured."
+           echo "  -A           Set up Argo CD: prompt to add Argo CD servers (a profile can list them instead)."
            echo "  -G           Prompt to add additional GitHub servers even if some are already configured."
+           echo "  -O           Prompt to add additional container registries even if some are already configured."
            echo "  -K           Skip kubectl and kubeconfig."
-           echo "  -a           Login to all ADP services, not just Rancher and Kubernetes."
-           echo "  -C           Check status only (read-only, no prompts, no secrets printed). Combine with -a to include all services."
-           echo "  -g <githubs> A space separated list of GitHub servers to add. Default: ${DEFAULT_GITHUB_SERVERS[*]}"
-           echo "  -r <rancher> The Rancher server to login to. Default: $DEFAULT_RANCHER_HOSTNAME"
-           echo "  -c <context> The Kubernetes context to use to store the client configuration. Default: $KUBE_CLIENT_CONFIG_CONTEXT"
-           echo "  -s <secret>  The Kubernetes secret to use to store the client configuration. Default: $KUBE_CLIENT_CONFIG_SECRET"
+           echo "  -C           Check status only (read-only, no prompts, no secrets printed)."
+           echo "  -P <profile> Install a profile (a file, an https:// URL, or - for stdin) to ${PROFILE_FILE}."
+           echo "               Profiles tell adp-connect your organization's servers. Later runs reuse it."
+           echo "  -g <githubs> A space separated list of GitHub servers to set up, instead of the profile's"
+           echo "               (default without a profile: ${DEFAULT_GITHUB_SERVERS[*]})."
+           echo "  -r <rancher> The Rancher server to log in to, instead of the profile's."
            echo "  -h           Show this help message."
+           echo
+           echo "Organization settings: everything a profile can set (see profile.example.yaml) can also be"
+           echo "given here, on top of the installed profile or without one. List options add an entry;"
+           echo "the options after them describe that entry."
+           echo "  --profile <p>                     Same as -P."
+           echo "  --save-profile                    Save the profile plus these options as your profile."
+           echo "  --name <name>                     Who the settings are for (shown by -C)."
+           echo "  --support <text>                  Who to contact for help, used in error messages."
+           echo "  --expected-domain <domain>        Add a domain whose hosts are expected services."
+           echo "  --username-label <label>          Name of the username registries share (e.g. 'Example ID')."
+           echo "  --username-example <name>         An example username."
+           echo "  --username-domain <domain>        Accept name@<domain> too, and reject other domains."
+           echo "  --git-name-example <name>         Example shown when asking for your git name."
+           echo "  --git-email-example <email>       Example shown when asking for your git email."
+           echo "  --git-email-hint <text>           Which email to recommend for git commits."
+           echo "  --rancher <host>                  Add a Rancher server to log in to."
+           echo "  --rancher-auth-provider <name>    Rancher login provider to use, e.g. azureADProvider."
+           echo "  --github <host>                   Add a GitHub server to set up (github.com stays)."
+           echo "  --optional-github <host>          Add a GitHub server to offer."
+           echo "    --optional-github-description <text>"
+           echo "  --registry <host>                 Add a container registry to offer."
+           echo "    --registry-name <name>          --registry-helm <oci://...>   --registry-description <text>"
+           echo "    --registry-username profile|ask --registry-token-instructions <text>"
+           echo "    --registry-remove-helm-repository <name>"
+           echo "  --argocd <host>                   Add an Argo CD server to offer."
+           echo "    --argocd-description <text>"
+           echo "  --sealed-secrets-controller <name>  --sealed-secrets-namespace <namespace>"
            echo
            echo "Exit codes: 0 ok; 1 error or some services could not be set up; 2 needs an interactive"
            echo "terminal; 3 (-C) something is missing or expired; 4 (-C) only unreachable hosts."
@@ -1440,19 +2202,20 @@ while getopts "udThIRAGDKSaCc:s:r:g:" arg; do
         u) FORCE_UPDATE="true" ;;
         I) ACCEPT_SUPPLY_CHAIN_SECURITY="true" ;;
         R) FORCE_ADD_MORE_RANCHERS="true" ;;
-        A) FORCE_ADD_MORE_ARGOCD="true"
-           SETUP_INTERNAL_SERVICES="true"
-           ;;
+        A) FORCE_ADD_MORE_ARGOCD="true" ;;
         G) FORCE_ADD_MORE_GITHUB="true" ;;
+        O) FORCE_ADD_MORE_REGISTRIES="true" ;;
         K) SKIP_KUBECONFIG="true" ;;
-        a) SETUP_INTERNAL_SERVICES="true" ;;
+        # Every service is offered now; -a is still accepted so older instructions work.
+        a) ;;
         C) CHECK_ONLY="true" ;;
-        c) KUBE_CLIENT_CONFIG_CONTEXT="$OPTARG" ;;
-        s) KUBE_CLIENT_CONFIG_SECRET="$OPTARG" ;;
-        r) DEFAULT_RANCHER_HOSTNAME="$OPTARG"
-           DEFAULT_RANCHER_AUTH_PROVIDER=""
-           ;;
-        g) read -r -a DEFAULT_GITHUB_SERVERS <<< "$OPTARG" ;;
+        P) PROFILE_SOURCE="$OPTARG" ;;
+        r) RANCHER_HOSTNAME_OVERRIDE="$OPTARG" ;;
+        g)
+            # Unquoted on purpose: split the list on spaces (bash and zsh both do).
+            # shellcheck disable=SC2207
+            GITHUB_SERVERS_OVERRIDE=($(printf '%s' "$OPTARG"))
+            ;;
         *) error "❌  Error: Invalid option $arg." && exit 1 ;;
     esac
 done
@@ -1460,7 +2223,7 @@ done
 ALL_BINARIES_AVAILABLE="true"
 for BINARY in curl tar awk sed grep git; do
     if ! which "${BINARY}" &>/dev/null; then
-        error "❌ Error: ${BINARY} is required but not installed. Please contact ADP for assistance and let us know what operating system you're using."
+        error "❌ Error: ${BINARY} is required but not installed. Please contact $(support_contact) for assistance and let us know what operating system you're using."
         ALL_BINARIES_AVAILABLE="false"
     fi
 done
@@ -1470,6 +2233,10 @@ if [[ "${ALL_BINARIES_AVAILABLE}" = "false" ]]; then
 fi
 
 if [[ "${CHECK_ONLY}" = "true" ]]; then
+    if [[ -n "${PROFILE_SOURCE}" ]] || [[ "${SAVE_PROFILE}" = "true" ]]; then
+        echo "Note: -C never changes anything, so -P and --save-profile are ignored." >&2
+    fi
+    PATH="${HOME}/.local/bin:${PATH}" apply_profile
     PATH="${HOME}/.local/bin:${PATH}" run_status_check
     exit $?
 fi
@@ -1482,7 +2249,7 @@ if ! [ -t 0 ] && [[ "${ONLY_DOWNLOAD}" != "true" ]] && [[ -f "$0" ]]; then
     echo
     echo "    adp-connect ${ORIGINAL_ARGS[*]}"
     echo
-    echo "To check status without a terminal, run: adp-connect -C (add -a to include all services)."
+    echo "To check status without a terminal, run: adp-connect -C"
     exit 2
 fi
 
@@ -1493,12 +2260,17 @@ if ! [[ -d "$HOME/.local/bin" ]]; then
     fi
 fi
 
+# Piped from curl (`curl ... | bash -s -- <options>`): install to ~/.local/bin,
+# then, if there's a terminal to talk to, carry on from the installed copy
+# with the same options, so the whole setup is one command.
 if ! [ -t 0 ] && [[ "${ONLY_DOWNLOAD}" != "true" ]]; then
-    echo "Looks like you're running non-interactive, like from 'curl'."
-    echo "Since this tool asks a lot of questions, it cannot be run this way. Installing to ${HOME}/.local/bin..."
+    echo "Installing adp-connect to ${HOME}/.local/bin..."
 
-    curl -s "${SCRIPT_SOURCE_URL}" -o "${HOME}/.local/bin/adp-connect"
-    chmod +x "${HOME}/.local/bin/adp-connect"
+    if ! curl -fsSL "${SCRIPT_SOURCE_URL}" -o "${TEMP_DIR}/adp-connect"; then
+        echo "❌ Error: Couldn't download adp-connect from ${SCRIPT_SOURCE_URL}." >&2
+        exit 1
+    fi
+    install -m 0755 "${TEMP_DIR}/adp-connect" "${HOME}/.local/bin/adp-connect" || exit 1
 
     if ! printf '%s' "$PATH" | grep -q "$HOME/.local/bin"; then
         echo "Please ensure that \$HOME/.local/bin is in your PATH."
@@ -1526,6 +2298,13 @@ if ! [ -t 0 ] && [[ "${ONLY_DOWNLOAD}" != "true" ]]; then
         esac
     fi
 
+    # /dev/tty exists only when someone is at a terminal (not, e.g., an AI agent's shell).
+    if { : < /dev/tty; } 2>/dev/null; then
+        echo "Starting adp-connect..."
+        cleanup
+        exec "${HOME}/.local/bin/adp-connect" "${ORIGINAL_ARGS[@]}" < /dev/tty
+    fi
+
     # shellcheck disable=SC2016
     echo 'adp-connect has been installed, please re-run it in a terminal with the command
  adp-connect, use `adp-connect -h` for help. To check status without a terminal, use `adp-connect -C`.'
@@ -1535,7 +2314,7 @@ fi
 
 if ! [ "${FORCE_CURRENT_SHELL}" = "true" ]; then
     if which zsh &>/dev/null && ! [ -z "${BASH}" ]; then
-        exec zsh "$0" "$@"
+        exec zsh "$0" "${ORIGINAL_ARGS[@]}"
     fi
 fi
 
@@ -1548,7 +2327,7 @@ fi
 git check-ref-format --branch "${SCRIPT_SOURCE_BRANCH}" >/dev/null || exit 1
 
 if ! (grep --help 2>/dev/null | grep -q 'extended-regexp') && ! (which sw_vers >/dev/null && [ "$(sw_vers | grep ProductName | awk '{print $2}' | tr '[:upper:]' '[:lower:]')" = "macos" ]); then
-    error "❌ Error: Your version of grep does not support extended regular expressions. Please contact ADP for assistance and let us know what operating system you're using."
+    error "❌ Error: Your version of grep does not support extended regular expressions. Please contact $(support_contact) for assistance and let us know what operating system you're using."
     exit 1
 fi
 
@@ -1588,6 +2367,31 @@ elif ! yq --version | grep -q mikefarah; then
     exit 1
 fi
 
+if [[ -n "${PROFILE_SOURCE}" ]]; then
+    install_profile "${PROFILE_SOURCE}" || exit 1
+elif [[ "${ONLY_DOWNLOAD}" != "true" ]]; then
+    refresh_profile
+fi
+
+# A first-time setup without a profile or options (no Rancher server is
+# configured yet): ask for everything a profile would list. Later runs only
+# ask again with -R, -G, -A or -O.
+NO_PROFILE_FIRST_RUN="false"
+if ! [[ -f "${PROFILE_FILE}" ]] && [[ ${#PROFILE_OVERRIDES[@]} -eq 0 ]] && [[ "${ONLY_DOWNLOAD}" != "true" ]] && \
+   ! { [[ -f "$HOME/.rancher/cli2.json" ]] && yq -r '.Servers // {} | keys | .[]' "$HOME/.rancher/cli2.json" 2>/dev/null | grep -qv rancherDefault; }; then
+    NO_PROFILE_FIRST_RUN="true"
+    info "No profile is installed, so you'll be asked for your Rancher server, other GitHub servers, \
+container registries and Argo CD. If your team has an adp-connect profile or setup command, use that instead."
+fi
+apply_profile || exit 1
+
+if [[ "${SAVE_PROFILE}" = "true" ]]; then
+    # The saved file is now the user's own, so stop refreshing it from a link.
+    mkdir -p "$(dirname "${PROFILE_FILE}")" && cp "${EFFECTIVE_PROFILE}" "${PROFILE_FILE}" && chmod 644 "${PROFILE_FILE}" && \
+        rm -f "${PROFILE_SOURCE_FILE}" && \
+        info "🎉 Saved these settings as your profile (${PROFILE_FILE}); later runs use them without the options."
+fi
+
 should_install "rancher"
 INSTALL_RANCHER=$?
 
@@ -1606,7 +2410,30 @@ if [[ "${INSTALL_RANCHER}" = "0" ]]; then
     info "🎉 Successfully installed rancher CLI!"
 fi
 
-if [[ ! "${ONLY_DOWNLOAD}" = "true" ]]; then
+# Without a Rancher server from the profile or -r, use one that's already
+# configured, or ask for one. Leaving it empty skips Rancher and Kubernetes.
+SKIP_RANCHER="false"
+if [[ ! "${ONLY_DOWNLOAD}" = "true" ]] && [[ -z "${DEFAULT_RANCHER_HOSTNAME}" ]]; then
+    if [[ -f "$HOME/.rancher/cli2.json" ]] && rancher_config_parses && \
+       yq -r '.Servers | to_entries[] | .key' "$HOME/.rancher/cli2.json" 2>/dev/null | grep -qv rancherDefault; then
+        DEFAULT_RANCHER_HOSTNAME=$(yq -r '.Servers | to_entries[] | .key' "$HOME/.rancher/cli2.json" | grep -v rancherDefault | head -n 1)
+    else
+        instruction "☸️  Rancher is how you get access to Kubernetes clusters. Enter the address of your \
+Rancher server, for example rancher.example.edu. Your team or onboarding documentation has it. Leave it \
+empty to skip Rancher and Kubernetes."
+        DEFAULT_RANCHER_HOSTNAME=$(gum input --width=80 --placeholder="Rancher server, e.g. rancher.example.edu")
+        DEFAULT_RANCHER_HOSTNAME="${DEFAULT_RANCHER_HOSTNAME//[[:space:]]/}"
+        DEFAULT_RANCHER_HOSTNAME="${DEFAULT_RANCHER_HOSTNAME#*://}"
+        DEFAULT_RANCHER_HOSTNAME="${DEFAULT_RANCHER_HOSTNAME%%/*}"
+
+        if [[ -z "${DEFAULT_RANCHER_HOSTNAME}" ]]; then
+            SKIP_RANCHER="true"
+            warn "Skipping Rancher and Kubernetes. Rerun adp-connect (or install your team's profile with -P) to set them up."
+        fi
+    fi
+fi
+
+if [[ ! "${ONLY_DOWNLOAD}" = "true" ]] && [[ "${SKIP_RANCHER}" != "true" ]]; then
     debug "Checking for existing Rancher CLI configuration..."
     ALL_RANCHERS_ADDED="false"
 
@@ -1656,6 +2483,13 @@ if [[ ! "${ONLY_DOWNLOAD}" = "true" ]]; then
     else
         rancher_login "${DEFAULT_RANCHER_HOSTNAME}" || exit 1
     fi
+
+    # Log into any other Rancher servers the profile lists that aren't configured yet.
+    for SERVER in $(profile_values '.rancher.servers[]'); do
+        if ! yq -r '.Servers | keys | .[]' "$HOME/.rancher/cli2.json" 2>/dev/null | grep -qxF "${SERVER}"; then
+            rancher_login "${SERVER}" || record_failure "Rancher ${SERVER}: login failed."
+        fi
+    done
 
     while ! [[ "${ALL_RANCHERS_ADDED}" = "true" ]]; do
         info "The following Rancher servers have been configured:"
@@ -1974,7 +2808,7 @@ if should_install "kubeseal"; then
     info "🎉 Successfully installed kubeseal!"
 fi
 
-if [[ ! "${ONLY_DOWNLOAD}" = "true" ]]; then
+if [[ ! "${ONLY_DOWNLOAD}" = "true" ]] && [[ -f "$HOME/.kube/config" ]]; then
     info "Fetching Sealed Secrets sealing certificates..."
     KUBESEAL_FAILED="false"
     KUBESEAL_SKIPPED=()
@@ -2062,14 +2896,41 @@ if should_install "gh"; then
 fi
 
 if [[ ! "${ONLY_DOWNLOAD}" = "true" ]]; then
+    # The default servers plus any added in earlier runs. Docker and Helm are
+    # logged into the container registry of every server signed in to here.
     GITHUBS_TO_SETUP=("${DEFAULT_GITHUB_SERVERS[@]}")
+    if [[ -f "$HOME/.config/gh/hosts.yml" ]]; then
+        for GITHUB_SERVER in $(yq -r '. | keys | .[]' "$HOME/.config/gh/hosts.yml" 2>/dev/null); do
+            is_in_array "${GITHUB_SERVER}" "${GITHUBS_TO_SETUP[@]}" || GITHUBS_TO_SETUP+=("${GITHUB_SERVER}")
+        done
+    fi
+
+    for GITHUB_SERVER in "${OPTIONAL_GITHUB_SERVERS[@]}"; do
+        if is_in_array "${GITHUB_SERVER}" "${GITHUBS_TO_SETUP[@]}"; then
+            continue
+        fi
+
+        GITHUB_DESCRIPTION=$(G="${GITHUB_SERVER}" profile_value '.github.optional[] | select(.host == strenv(G)) | .description' \
+            "${GITHUB_SERVER} is another GitHub server, separate from github.com. Choose Yes only if you know \
+you need it, for example because your team's code lives there.")
+        instruction "🐙 ${GITHUB_DESCRIPTION}"
+
+        if confirm "Do you want to set up ${GITHUB_SERVER}?"; then
+            GITHUBS_TO_SETUP+=("${GITHUB_SERVER}")
+        else
+            info "Skipping ${GITHUB_SERVER}. Rerun adp-connect whenever you want to set it up."
+        fi
+    done
+
+    SIGNED_IN_GITHUB_SERVERS=()
     while [[ ${#GITHUBS_TO_SETUP[@]} -gt 0 ]]; do
         NOT_REACHED=()
         for GITHUB_SERVER in "${GITHUBS_TO_SETUP[@]}"; do
             github_login "${GITHUB_SERVER}"
-            if [[ $? -eq 2 ]]; then
-                NOT_REACHED+=("${GITHUB_SERVER}")
-            fi
+            case $? in
+                0) SIGNED_IN_GITHUB_SERVERS+=("${GITHUB_SERVER}") ;;
+                2) NOT_REACHED+=("${GITHUB_SERVER}") ;;
+            esac
         done
 
         GITHUBS_TO_SETUP=()
@@ -2086,7 +2947,7 @@ if [[ ! "${ONLY_DOWNLOAD}" = "true" ]]; then
         fi
     done
 
-    if [[ "${FORCE_ADD_MORE_GITHUB}" = "true" ]]; then
+    if [[ "${FORCE_ADD_MORE_GITHUB}" = "true" ]] || [[ "${NO_PROFILE_FIRST_RUN}" = "true" ]]; then
         ALL_GITHUBS_ADDED="false"
     else
         ALL_GITHUBS_ADDED="true"
@@ -2117,9 +2978,10 @@ if [[ ! "${ONLY_DOWNLOAD}" = "true" ]]; then
         fi
 
         github_login "${GITHUB_SERVER}"
-        if [[ $? -eq 2 ]]; then
-            warn "Couldn't reach ${GITHUB_SERVER}. It may only be reachable on a specific VPN. Connect to it and add it again if you need it."
-        fi
+        case $? in
+            0) is_in_array "${GITHUB_SERVER}" "${SIGNED_IN_GITHUB_SERVERS[@]}" || SIGNED_IN_GITHUB_SERVERS+=("${GITHUB_SERVER}") ;;
+            2) warn "Couldn't reach ${GITHUB_SERVER}. It may only be reachable on a specific VPN. Connect to it and add it again if you need it." ;;
+        esac
     done
 
     if ! git config --global --get init.defaultBranch &>/dev/null; then
@@ -2127,16 +2989,35 @@ if [[ ! "${ONLY_DOWNLOAD}" = "true" ]]; then
     fi
 
     if ! git config --global --get user.name &>/dev/null; then
-        info "? What name will you use for git commits?"
-        git config --global user.name "$(gum input --width=80 --placeholder="Your name for git commits:")" || exit 1
+        GIT_NAME_EXAMPLE=$(profile_value '.git.name_example' "Jane Smith")
+        info "? What's your full name for git commits? Use your proper first and last name as people \
+know you, for example ${GIT_NAME_EXAMPLE}, not a username or a nickname."
+        GIT_USER_NAME=$(gum input --width=80 --placeholder="Full name, e.g. ${GIT_NAME_EXAMPLE}")
+        if [[ -n "${GIT_USER_NAME//[[:space:]]/}" ]]; then
+            git config --global user.name "${GIT_USER_NAME}" || exit 1
+        else
+            warn "No name entered, so git commits won't have one yet. Rerun adp-connect, or run: git config --global user.name \"Your Name\""
+        fi
     fi
 
     if ! git config --global --get user.email &>/dev/null; then
-        info "? What email will you use for git commits?"
-        git config --global user.email "$(gum input --width=80 --placeholder="Your OHIO email for git commits:")" || exit 1
+        GIT_DOMAIN=$(profile_expected_domains | head -n 1)
+        GIT_EMAIL_EXAMPLE=$(profile_value '.git.email_example' "jsmith@${GIT_DOMAIN:-example.edu}")
+        GIT_EMAIL_HINT=$(profile_value '.git.email_hint' "${GIT_DOMAIN:+your @${GIT_DOMAIN} address}")
+        GIT_EMAIL_HINT="${GIT_EMAIL_HINT:-your work email address}"
+        info "? What email will you use for git commits? We recommend ${GIT_EMAIL_HINT}."
+        GIT_USER_EMAIL=$(gum input --width=80 --placeholder="Email, e.g. ${GIT_EMAIL_EXAMPLE}")
+        GIT_USER_EMAIL="${GIT_USER_EMAIL//[[:space:]]/}"
+        if [[ -n "${GIT_USER_EMAIL}" ]]; then
+            git config --global user.email "${GIT_USER_EMAIL}" || exit 1
+        else
+            warn "No email entered, so git commits won't have one yet. Rerun adp-connect, or run: git config --global user.email ${GIT_EMAIL_EXAMPLE}"
+        fi
     fi
 
-    info "You'll be committing as $(git config --global --get user.name) <$(git config --global --get user.email)>."
+    if git config --global --get user.name &>/dev/null && git config --global --get user.email &>/dev/null; then
+        info "You'll be committing as $(git config --global --get user.name) <$(git config --global --get user.email)>."
+    fi
 fi
 
 if ! which git &>/dev/null; then
@@ -2145,87 +3026,87 @@ if ! which git &>/dev/null; then
  inside of WSL."
 fi
 
-if [[ "${SETUP_INTERNAL_SERVICES}" = "true" ]]; then
-    if [[ ! "${ONLY_DOWNLOAD}" = "true" ]]; then
-        HAVE_DOCKER="false"
-        if which docker &>/dev/null; then
-            if docker ps &>/dev/null; then
-                HAVE_DOCKER="true"
-            else
-                warn "🚨 Docker is not running or is not accessible by your user. Please ensure 'docker ps' \
-        works before continuing. If you need help, please let us know."
+if should_install "argocd"; then
+    download_latest_release "argoproj/argo-cd" "argocd" || exit 1
+    install -m "0755" "${TEMP_DIR}/argocd" "$HOME/.local/bin/argocd" || exit 1
+    info "🎉 Successfully installed ArgoCD!"
+fi
+
+if [[ ! "${ONLY_DOWNLOAD}" = "true" ]]; then
+    for LEGACY_HELM_REPOSITORY in $(legacy_helm_repositories); do
+        info "Removing the old helm repository ${LEGACY_HELM_REPOSITORY}; your profile says it has been replaced."
+        helm repo remove "${LEGACY_HELM_REPOSITORY}" >/dev/null || \
+            warn "Could not remove the helm repository ${LEGACY_HELM_REPOSITORY}. Run 'helm repo remove ${LEGACY_HELM_REPOSITORY}' yourself."
+    done
+
+    info "Setting up container registries for Docker and Helm..."
+    for GITHUB_SERVER in "${SIGNED_IN_GITHUB_SERVERS[@]}"; do
+        setup_github_registry "${GITHUB_SERVER}"
+    done
+    setup_profile_registries
+    setup_additional_registries
+
+    # Argo CD is set up only when the profile lists servers (argocd.servers[]),
+    # with -A, or when some are already configured (they're checked).
+    ARGOCD_CONFIGURED_SERVERS="$(argocd context 2>/dev/null | grep -v NAME | sed 's/^*//' | awk '{ print $2 }')"
+    if [[ -z "$(profile_values '.argocd.servers[].host')" ]] && [[ "${FORCE_ADD_MORE_ARGOCD}" != "true" ]] && \
+       [[ -z "${ARGOCD_CONFIGURED_SERVERS}" ]] && [[ "${NO_PROFILE_FIRST_RUN}" != "true" ]]; then
+        debug "Skipping Argo CD: the profile lists no Argo CD servers, none are configured, and -A wasn't given."
+    elif which xdg-open &>/dev/null || which open &>/dev/null; then
+        ARGOCD_SET_UP_NOW="false"
+        for ARGOCD_SERVER in $(profile_values '.argocd.servers[].host'); do
+            if printf '%s\n' "${ARGOCD_CONFIGURED_SERVERS}" | sed 's|:.*||' | grep -qxF "${ARGOCD_SERVER}"; then
+                continue
             fi
+
+            ARGOCD_DESCRIPTION=$(A="${ARGOCD_SERVER}" profile_value '.argocd.servers[] | select(.host == strenv(A)) | .description' \
+                "Argo CD (${ARGOCD_SERVER}) is what deploys applications to Kubernetes. Setting it up lets you \
+see, sync and troubleshoot your deployments from the argocd CLI. Your account may need to be given access first.")
+            instruction "🐙 ${ARGOCD_DESCRIPTION}"
+
+            if confirm "Do you want to set up Argo CD at ${ARGOCD_SERVER}?"; then
+                ARGOCD_SET_UP_NOW="true"
+                info "Logging into ArgoCD at ${ARGOCD_SERVER}..."
+                argocd login "${ARGOCD_SERVER}" --grpc-web --sso --skip-test-tls || \
+                    record_failure "Argo CD ${ARGOCD_SERVER}: login failed."
+            else
+                info "Skipping Argo CD at ${ARGOCD_SERVER}. Rerun adp-connect whenever you want to set it up."
+            fi
+        done
+
+        ARGOCD_CURRENT_CONTEXT="$(argocd context 2>/dev/null | grep '\*' | awk '{ print $2 }')"
+        for ARGOCD_SERVER in $(argocd context 2>/dev/null | grep -v NAME | sed 's/^*//' | awk '{ print $2 }'); do
+            if ! argocd context "${ARGOCD_SERVER}" 1>/dev/null; then
+                record_failure "Argo CD ${ARGOCD_SERVER}: could not switch to this server. Skipping."
+                continue
+            fi
+
+            if ! with_spinner "Checking Argo CD at ${ARGOCD_SERVER}..." argocd version &>/dev/null; then
+                info "Need to relogin to ArgoCD at ${ARGOCD_SERVER}..."
+                argocd login "${ARGOCD_SERVER}" --grpc-web --sso --skip-test-tls || \
+                    record_failure "Argo CD ${ARGOCD_SERVER}: login failed."
+            else
+                info "🎉 You're successfully authenticated to ArgoCD at $(printf '%s' "${ARGOCD_SERVER}" | awk -F: '{ print $1 }')!"
+            fi
+        done
+
+        if [[ "${FORCE_ADD_MORE_ARGOCD}" = "true" ]] || [[ "${ARGOCD_SET_UP_NOW}" = "true" ]] || \
+           [[ "${NO_PROFILE_FIRST_RUN}" = "true" ]]; then
+            ALL_ARGOCDS_ADDED="false"
         else
-            warn "🚨 Docker is not installed. You'll need to install Docker yourself. Please \
-        follow the appropriate steps for your operating system. On Windows, please install Docker \
-        inside of WSL. You can follow instructions for the Linux distribution you're using in WSL. \
-        Note: In recent versions of WSL, this should just work. If you need help, please let us know."
+            ALL_ARGOCDS_ADDED="true"
         fi
 
-        if [[ "${HAVE_DOCKER}" = "true" ]]; then
-            # shellcheck disable=SC2016 # $1 is expanded by the inner sh, on purpose.
-            if ! with_spinner "Checking your Artifactory Docker login..." \
-                    sh -c 'docker login "$1" < /dev/null' _ docker."${DEFAULT_ARTIFACTORY_HOSTNAME}" &>/dev/null; then
-                [[ -z "${USER_OHIOID}" ]] && USER_OHIOID="$(get_ohioid)"
-
-                if [[ -z "${USER_OHIOID}" ]]; then
-                    warn "Skipping Artifactory login for Docker and Helm. You'll need to configure these manually or rerun this script."
-                else
-                    while true; do
-                        [[ -z "${ARTIFACTORY_TOKEN}" ]] && ARTIFACTORY_TOKEN="$(get_artifactory_token)"
-
-                        if docker login -u "${USER_OHIOID}" --password-stdin docker."${DEFAULT_ARTIFACTORY_HOSTNAME}" <<< "${ARTIFACTORY_TOKEN}"; then
-                            info "🎉 Successfully logged into Artifactory's Docker Registry!"
-                            break
-                        fi
-
-                        warn "Artifactory login failed. Please try again."
-                        ARTIFACTORY_TOKEN=""
-                    done
+        while [[ "${ALL_ARGOCDS_ADDED}" = "false" ]]; do
+            if ! argocd context 2>/dev/null | grep -qv NAME; then
+                # Nothing configured yet: explain what Argo CD is before asking.
+                instruction "🐙 Argo CD is what deploys applications to Kubernetes. Setting it up lets you \
+see, sync and troubleshoot your deployments from the argocd CLI. Your team can tell you its address."
+                if ! confirm "Do you want to set up Argo CD?"; then
+                    ALL_ARGOCDS_ADDED="true"
+                    break
                 fi
             else
-                info "🎉 You're already logged into Artifactory's Docker Registry!"
-            fi
-        fi
-    fi
-
-    if should_install "argocd"; then
-        download_latest_release "argoproj/argo-cd" "argocd" || exit 1
-        install -m "0755" "${TEMP_DIR}/argocd" "$HOME/.local/bin/argocd" || exit 1
-        info "🎉 Successfully installed ArgoCD!"
-    fi
-
-    if [[ ! "${ONLY_DOWNLOAD}" = "true" ]]; then
-        if which xdg-open &>/dev/null || which open &>/dev/null; then
-            if ! argocd context | grep -v NAME | sed 's/^*//' | awk '{ print $2 }' | grep -q "${DEFAULT_ARGOCD_HOSTNAME}"; then
-                info "Logging into ArgoCD at ${DEFAULT_ARGOCD_HOSTNAME}..."
-                argocd login "${DEFAULT_ARGOCD_HOSTNAME}" --grpc-web --sso --skip-test-tls || \
-                    record_failure "Argo CD ${DEFAULT_ARGOCD_HOSTNAME}: login failed."
-            fi
-
-            ARGOCD_CURRENT_CONTEXT="$(argocd context | grep '\*' | awk '{ print $2 }')"
-            for ARGOCD_SERVER in $(argocd context | grep -v NAME | sed 's/^*//' | awk '{ print $2 }'); do
-                if ! argocd context "${ARGOCD_SERVER}" 1>/dev/null; then
-                    record_failure "Argo CD ${ARGOCD_SERVER}: could not switch to this server. Skipping."
-                    continue
-                fi
-
-                if ! with_spinner "Checking Argo CD at ${ARGOCD_SERVER}..." argocd version &>/dev/null; then
-                    info "Need to relogin to ArgoCD at ${ARGOCD_SERVER}..."
-                    argocd login "${ARGOCD_SERVER}" --grpc-web --sso --skip-test-tls || \
-                        record_failure "Argo CD ${ARGOCD_SERVER}: login failed."
-                else
-                    info "🎉 You're successfully authenticated to ArgoCD at $(printf '%s' "${ARGOCD_SERVER}" | awk -F: '{ print $1 }')!"
-                fi
-            done
-
-            if [[ "${FORCE_ADD_MORE_ARGOCD}" = "true" ]]; then
-                ALL_ARGOCDS_ADDED="false"
-            else
-                ALL_ARGOCDS_ADDED="true"
-            fi
-
-            while [[ "${ALL_ARGOCDS_ADDED}" = "false" ]]; do
                 info "The following ArgoCD servers have been configured:"
 
                 gum style \
@@ -2235,75 +3116,40 @@ if [[ "${SETUP_INTERNAL_SERVICES}" = "true" ]]; then
                     --width=50 \
                     --margin="1 2" \
                     --padding="2 4 " \
-                    "$(argocd context | grep -v NAME | sed 's/^*//' | awk '{ print $2 }')"
+                    "$(argocd context 2>/dev/null | grep -v NAME | sed 's/^*//' | awk '{ print $2 }')"
 
                 if ! gum confirm --default=No "Are there any additional ArgoCD servers you want to setup?"; then
                     ALL_ARGOCDS_ADDED="true"
                     break
                 fi
-
-                ARGOCD_SERVER=$(gum input --width=80 --placeholder="ArgoCD Server")
-
-                if argocd context | grep -v NAME | sed 's/^*//' | awk '{ print $2 }' | grep -q "${ARGOCD_SERVER}"; then
-                    warn "🚨 ${ARGOCD_SERVER} is already configured."
-                    continue
-                fi
-
-                info "Logging into ArgoCD at ${ARGOCD_SERVER}..."
-                if argocd login "${ARGOCD_SERVER}" --grpc-web --sso --skip-test-tls; then
-                    info "🎉 You're successfully authenticated to $(printf '%s' "${ARGOCD_SERVER}" | awk -F: '{ print $1 }')!"
-                else
-                    record_failure "Argo CD ${ARGOCD_SERVER}: login failed."
-                fi
-            done
-
-            if [[ -n "${ARGOCD_CURRENT_CONTEXT}" ]]; then
-                argocd context "${ARGOCD_CURRENT_CONTEXT}" 1>/dev/null || \
-                    warn "Could not switch Argo CD back to ${ARGOCD_CURRENT_CONTEXT}; run 'argocd context' to pick one."
             fi
-        else
-            warn "🚨 Your system is unable to open a browser from a cli (no xdg-open or open tools are available). Skipping ArgoCD configuration."
-        fi
 
-        for LEGACY_HELM_REPOSITORY in $(legacy_helm_repositories); do
-            info "Removing the old Artifactory helm repository ${LEGACY_HELM_REPOSITORY}; charts now come from ${DEFAULT_HELM_OCI_REPOSITORY}."
-            helm repo remove "${LEGACY_HELM_REPOSITORY}" >/dev/null || \
-                warn "Could not remove the helm repository ${LEGACY_HELM_REPOSITORY}. Run 'helm repo remove ${LEGACY_HELM_REPOSITORY}' yourself."
+            ARGOCD_SERVER=$(gum input --width=80 --placeholder="Argo CD server, e.g. argocd.example.edu")
+            ARGOCD_SERVER="${ARGOCD_SERVER//[[:space:]]/}"
+
+            if [[ -z "${ARGOCD_SERVER}" ]]; then
+                break
+            fi
+
+            if argocd context 2>/dev/null | grep -v NAME | sed 's/^*//' | awk '{ print $2 }' | grep -q "${ARGOCD_SERVER}"; then
+                warn "🚨 ${ARGOCD_SERVER} is already configured."
+                continue
+            fi
+
+            info "Logging into ArgoCD at ${ARGOCD_SERVER}..."
+            if argocd login "${ARGOCD_SERVER}" --grpc-web --sso --skip-test-tls; then
+                info "🎉 You're successfully authenticated to $(printf '%s' "${ARGOCD_SERVER}" | awk -F: '{ print $1 }')!"
+            else
+                record_failure "Argo CD ${ARGOCD_SERVER}: login failed."
+            fi
         done
 
-        # Helm falls back to Docker's credentials, so the Docker login above is
-        # normally enough. A separate helm login is only needed without one,
-        # e.g. when Docker isn't installed or running.
-        HELM_LOGIN_SOURCE="$(helm_registry_login_source "${DEFAULT_HELM_OCI_REGISTRY}")"
-        if [[ "${HELM_LOGIN_SOURCE}" = "docker" ]]; then
-            info "🎉 Helm will use your Artifactory Docker login for ${DEFAULT_HELM_OCI_REPOSITORY}!"
-        elif [[ -z "${HELM_LOGIN_SOURCE}" ]]; then
-            info "Docker isn't logged into Artifactory, so logging helm into ${DEFAULT_HELM_OCI_REPOSITORY} directly..."
-            [[ -z "${USER_OHIOID}" ]] && USER_OHIOID="$(get_ohioid)"
-
-            if [[ -z "${USER_OHIOID}" ]]; then
-                warn "Skipping the Artifactory helm login. You'll need to run 'helm registry login ${DEFAULT_HELM_OCI_REGISTRY}' yourself or rerun this script."
-            else
-                while true; do
-                    [[ -z "${ARTIFACTORY_TOKEN}" ]] && ARTIFACTORY_TOKEN="$(get_artifactory_token)"
-
-                    if [[ -z "${ARTIFACTORY_TOKEN}" ]]; then
-                        warn "Skipping the Artifactory helm login. You'll need to run 'helm registry login ${DEFAULT_HELM_OCI_REGISTRY}' yourself or rerun this script."
-                        break
-                    fi
-
-                    if helm registry login "${DEFAULT_HELM_OCI_REGISTRY}" -u "${USER_OHIOID}" --password-stdin <<< "${ARTIFACTORY_TOKEN}"; then
-                        info "🎉 Successfully logged helm into ${DEFAULT_HELM_OCI_REPOSITORY}!"
-                        break
-                    fi
-
-                    warn "Artifactory helm login failed. Please try again."
-                    ARTIFACTORY_TOKEN=""
-                done
-            fi
-        else
-            info "🎉 Helm is already logged into ${DEFAULT_HELM_OCI_REPOSITORY}!"
+        if [[ -n "${ARGOCD_CURRENT_CONTEXT}" ]]; then
+            argocd context "${ARGOCD_CURRENT_CONTEXT}" 1>/dev/null || \
+                warn "Could not switch Argo CD back to ${ARGOCD_CURRENT_CONTEXT}; run 'argocd context' to pick one."
         fi
+    else
+        warn "🚨 Your system is unable to open a browser from a cli (no xdg-open or open tools are available). Skipping ArgoCD configuration."
     fi
 fi
 

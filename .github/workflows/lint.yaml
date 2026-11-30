@@ -1,0 +1,77 @@
+name: Lint
+
+on:
+  pull_request:
+  push:
+    branches:
+      - 'main'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lint-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  scripts:
+    name: Shell and zsh scripts
+    runs-on: ubuntu-latest
+    env:
+      SHELLCHECK_VERSION: v0.11.0
+      SHELLCHECK_SHA256: 8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      # A pinned release, so CI reports the same findings as a local shellcheck.
+      - name: Install shellcheck and zsh
+        run: |
+          curl -fsSL -o "${RUNNER_TEMP}/shellcheck.tar.xz" \
+            "https://github.com/koalaman/shellcheck/releases/download/${SHELLCHECK_VERSION}/shellcheck-${SHELLCHECK_VERSION}.linux.x86_64.tar.xz"
+          echo "${SHELLCHECK_SHA256}  ${RUNNER_TEMP}/shellcheck.tar.xz" | sha256sum --check --quiet
+          tar -xJf "${RUNNER_TEMP}/shellcheck.tar.xz" -C "${RUNNER_TEMP}"
+          sudo install -m 0755 "${RUNNER_TEMP}/shellcheck-${SHELLCHECK_VERSION}/shellcheck" /usr/local/bin/shellcheck
+          shellcheck --version
+          sudo apt-get update -qq && sudo apt-get install -y -qq zsh >/dev/null
+      - name: shellcheck
+        run: git ls-files -z '*.sh' | xargs -0 shellcheck
+      # adp-connect re-runs itself under zsh when zsh is installed, so it has to
+      # parse in both shells. shellcheck doesn't support zsh.
+      - name: zsh syntax
+        run: |
+          for file in adp-connect.sh $(git ls-files '*.zsh'); do
+            echo "zsh -n ${file}"
+            zsh -n "${file}"
+          done
+      - name: adp-connect -h runs in bash and zsh
+        run: |
+          bash ./adp-connect.sh -h < /dev/null > /dev/null
+          zsh ./adp-connect.sh -h < /dev/null > /dev/null
+      - name: Example profile is a valid adp-connect profile
+        run: yq -e '.version == 1' profile.example.yaml
+      - name: Python syntax
+        run: python3 -m py_compile debug-webserver.py
+
+  workflows:
+    name: GitHub Actions workflows
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      # Also checks the workflows' run: scripts with the runner's shellcheck.
+      - name: actionlint
+        run: |
+          bash <(curl -fsSL https://raw.githubusercontent.com/rhysd/actionlint/v1.7.12/scripts/download-actionlint.bash) 1.7.12 "${RUNNER_TEMP}"
+          "${RUNNER_TEMP}/actionlint" -color
+
+  dockerfile:
+    name: Dockerfile
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      # Settings and deliberate exceptions are in .hadolint.yaml.
+      - name: hadolint
+        uses: hadolint/hadolint-action@v3.5.0
+        with:
+          dockerfile: Dockerfile
